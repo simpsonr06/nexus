@@ -42,14 +42,27 @@ class DatabaseManager:
 
         if database_url is not None:
             connect_args: dict[str, Any] = {}
+            engine_kwargs: dict[str, Any] = {
+                "echo": echo,
+                "pool_pre_ping": True,
+            }
             if database_url.startswith("sqlite"):
                 connect_args["check_same_thread"] = False
+            else:
+                connect_args["connect_timeout"] = 3
+                engine_kwargs.update(
+                    {
+                        "pool_size": 10,
+                        "max_overflow": 20,
+                        "pool_timeout": 10.0,
+                        "pool_recycle": 1800,
+                    }
+                )
 
             self.engine = create_engine(
                 database_url,
-                echo=echo,
-                pool_pre_ping=True,
                 connect_args=connect_args,
+                **engine_kwargs,
             )
             self._attach_engine_instrumentation(self.engine)
             self._session_factory = sessionmaker(

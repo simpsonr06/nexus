@@ -872,27 +872,26 @@ class PrometheusClient:
         queue_capacity: float | None = None
 
         if self.configured and self.base_url and self._client is not None:
-            metric_map = {
-                "accepted_spans": "sum(otelcol_receiver_accepted_spans)",
-                "exported_spans": "sum(otelcol_exporter_sent_spans)",
-                "failed_exports": "sum(otelcol_exporter_send_failed_spans)",
-                "dropped_spans": "sum(otelcol_receiver_refused_spans)",
-                "queue_size": "sum(otelcol_exporter_queue_size)",
-                "queue_capacity": "sum(otelcol_exporter_queue_capacity)",
-            }
-            extracted: dict[str, float | None] = {}
-            for key, promql in metric_map.items():
-                try:
-                    rows = self._instant_query(promql)
-                    extracted[key] = float(rows[0]["value"][1]) if rows else None
-                except TelemetryStorageUnavailableError:
-                    extracted[key] = None
-            accepted_spans = extracted["accepted_spans"]
-            exported_spans = extracted["exported_spans"]
-            failed_exports = extracted["failed_exports"]
-            dropped_spans = extracted["dropped_spans"]
-            queue_size = extracted["queue_size"]
-            queue_capacity = extracted["queue_capacity"]
+            promql = (
+                '{__name__=~"otelcol_receiver_accepted_spans|otelcol_exporter_sent_spans|'
+                'otelcol_exporter_send_failed_spans|otelcol_receiver_refused_spans|'
+                'otelcol_exporter_queue_size|otelcol_exporter_queue_capacity"}'
+            )
+            totals: dict[str, float] = {}
+            try:
+                rows = self._instant_query(promql)
+                for item in rows:
+                    mname = str(item.get("metric", {}).get("__name__", ""))
+                    val = float(item.get("value", [0, "0"])[1])
+                    totals[mname] = totals.get(mname, 0.0) + val
+                accepted_spans = totals.get("otelcol_receiver_accepted_spans")
+                exported_spans = totals.get("otelcol_exporter_sent_spans")
+                failed_exports = totals.get("otelcol_exporter_send_failed_spans")
+                dropped_spans = totals.get("otelcol_receiver_refused_spans")
+                queue_size = totals.get("otelcol_exporter_queue_size")
+                queue_capacity = totals.get("otelcol_exporter_queue_capacity")
+            except TelemetryStorageUnavailableError:
+                pass
 
         ingestion_status = "unknown"
         if collector_status == "unavailable":
