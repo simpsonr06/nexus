@@ -68,11 +68,15 @@ nexus/
 - [System Overview](docs/architecture/system-overview.md)
 - [Backend Architecture](docs/architecture/backend-architecture.md)
 - [Database Design](docs/architecture/database-design.md)
+- [Telemetry Pipeline Architecture](docs/architecture/telemetry-pipeline.md)
+- [OpenTelemetry Collector Architecture](docs/architecture/otel-collector.md)
 - [Engineering Standards](docs/architecture/engineering-standards.md)
 - [ADR-001: Modular Monolith Architecture](docs/decisions/ADR-001-modular-monolith.md)
 - [ADR-002: Telemetry & Data Separation Architecture](docs/decisions/ADR-002-telemetry-architecture.md)
 - [Local Development Runbook](docs/runbooks/local-development.md)
+- [Telemetry Development Runbook](docs/runbooks/telemetry-development.md)
 - [Troubleshooting Runbook](docs/runbooks/troubleshooting.md)
+- [Telemetry Troubleshooting Runbook](docs/runbooks/telemetry-troubleshooting.md)
 - [Contributing Guide](CONTRIBUTING.md)
 
 ---

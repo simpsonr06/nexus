@@ -1,0 +1,372 @@
+"""Clients for querying ClickHouse trace storage and Prometheus metrics."""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+from fastapi import Request
+import httpx
+
+from app.core.config import Settings
+from app.core.exceptions import TelemetryStorageUnavailableError
+
+logger = logging.getLogger(__name__)
+
+_TRACE_ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+
+
+class ClickHouseTelemetryClient:
+    """Parameterized HTTP client for ClickHouse otel_traces queries."""
+
+    def __init__(
+        self,
+        host: str | None,
+        port: int = 8123,
+        database: str = "nexus_telemetry",
+        user: str | None = None,
+        password: str | None = None,
+        timeout: float = 5.0,
+    ) -> None:
+        self.configured = bool(host)
+        self.base_url = f"http://{host}:{port}" if host else None
+        self.database = database
+        self.user = user
+        self.password = password
+        self.timeout = timeout
+
+    def _auth_headers(self) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        if self.user:
+            headers["X-ClickHouse-User"] = self.user
+        if self.password is not None:
+            headers["X-ClickHouse-Key"] = self.password
+        return headers
+
+    def check_health(self) -> str:
+        """Probe ClickHouse /ping without exposing credentials."""
+        if not self.configured or not self.base_url:
+            return "not_configured"
+        try:
+            resp = httpx.get(f"{self.base_url}/ping", timeout=2.0)
+            return "ok" if resp.status_code == 200 else "unavailable"
+        except httpx.HTTPError:
+            logger.warning("ClickHouse health check failed.")
+            return "unavailable"
+
+    def _query(self, sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Execute a parameterized ClickHouse SELECT query returning JSON rows."""
+        if not self.configured or not self.base_url:
+            raise TelemetryStorageUnavailableError("ClickHouse telemetry storage is not configured.")
+
+        query_params: dict[str, Any] = {
+            "database": self.database,
+            "default_format": "JSON",
+        }
+        if params:
+            for key, value in params.items():
+                query_params[f"param_{key}"] = str(value)
+
+        try:
+            resp = httpx.post(
+                self.base_url,
+                params=query_params,
+                content=sql.encode("utf-8"),
+                headers=self._auth_headers(),
+                timeout=self.timeout,
+            )
+        except httpx.HTTPError as exc:
+            logger.warning("ClickHouse request failed: %s", type(exc).__name__)
+            raise TelemetryStorageUnavailableError("ClickHouse telemetry storage is unreachable.") from exc
+
+        if resp.status_code != 200:
+            body = resp.text
+            if "UNKNOWN_TABLE" in body or "doesn't exist" in body:
+                return []
+            logger.warning("ClickHouse query returned status %s", resp.status_code)
+            raise TelemetryStorageUnavailableError("ClickHouse telemetry query failed.")
+
+        payload = resp.json()
+        return list(payload.get("data", []))
+
+    def get_overview(self, window_minutes: int) -> dict[str, Any]:
+        """Return aggregated trace and span counts for the requested time window."""
+        sql = """
+            SELECT
+                uniqExact(TraceId) AS total_traces,
+                count() AS total_spans,
+                countIf(StatusCode IN ('STATUS_CODE_ERROR', 'Error')) AS error_spans,
+                uniqExact(ServiceName) AS services_count,
+                round(ifNull(avg(Duration) / 1000000.0, 0), 3) AS avg_duration_ms
+            FROM otel_traces
+            WHERE Timestamp >= now() - INTERVAL {window_minutes:UInt32} MINUTE
+        """
+        rows = self._query(sql, {"window_minutes": window_minutes})
+        if not rows:
+            return {
+                "window_minutes": window_minutes,
+                "total_traces": 0,
+                "total_spans": 0,
+                "error_spans": 0,
+                "services_count": 0,
+                "avg_duration_ms": 0.0,
+            }
+        row = rows[0]
+        return {
+            "window_minutes": window_minutes,
+            "total_traces": int(row.get("total_traces", 0)),
+            "total_spans": int(row.get("total_spans", 0)),
+            "error_spans": int(row.get("error_spans", 0)),
+            "services_count": int(row.get("services_count", 0)),
+            "avg_duration_ms": float(row.get("avg_duration_ms", 0.0)),
+        }
+
+    def list_services(self, window_minutes: int, limit: int) -> list[dict[str, Any]]:
+        """List observed services with span/trace/error counts."""
+        sql = """
+            SELECT
+                ServiceName AS service_name,
+                uniqExact(TraceId) AS trace_count,
+                count() AS span_count,
+                countIf(StatusCode IN ('STATUS_CODE_ERROR', 'Error')) AS error_count,
+                round(ifNull(avg(Duration) / 1000000.0, 0), 3) AS avg_duration_ms
+            FROM otel_traces
+            WHERE Timestamp >= now() - INTERVAL {window_minutes:UInt32} MINUTE
+            GROUP BY ServiceName
+            ORDER BY span_count DESC
+            LIMIT {limit:UInt32}
+        """
+        rows = self._query(sql, {"window_minutes": window_minutes, "limit": limit})
+        return [
+            {
+                "service_name": row["service_name"],
+                "trace_count": int(row["trace_count"]),
+                "span_count": int(row["span_count"]),
+                "error_count": int(row["error_count"]),
+                "avg_duration_ms": float(row["avg_duration_ms"]),
+            }
+            for row in rows
+        ]
+
+    def list_traces(
+        self,
+        window_minutes: int,
+        limit: int,
+        offset: int,
+        service_name: str | None = None,
+        status_code: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List recent traces with bounded pagination and optional filters."""
+        filters = ["Timestamp >= now() - INTERVAL {window_minutes:UInt32} MINUTE"]
+        params: dict[str, Any] = {
+            "window_minutes": window_minutes,
+            "limit": limit,
+            "offset": offset,
+        }
+        if service_name:
+            filters.append("ServiceName = {service_name:String}")
+            params["service_name"] = service_name
+
+        having_clause = ""
+        if status_code == "ERROR":
+            having_clause = "HAVING error_count > 0"
+        elif status_code == "OK":
+            having_clause = "HAVING error_count = 0"
+
+        where_sql = " AND ".join(filters)
+        sql = f"""
+            SELECT
+                TraceId AS trace_id,
+                any(ServiceName) AS service_name,
+                argMin(SpanName, Timestamp) AS root_span_name,
+                min(Timestamp) AS start_time,
+                round(max(Duration) / 1000000.0, 3) AS duration_ms,
+                count() AS span_count,
+                countIf(StatusCode IN ('STATUS_CODE_ERROR', 'Error')) AS error_count
+            FROM otel_traces
+            WHERE {where_sql}
+            GROUP BY TraceId
+            {having_clause}
+            ORDER BY start_time DESC
+            LIMIT {{limit:UInt32}} OFFSET {{offset:UInt32}}
+        """
+        rows = self._query(sql, params)
+        return [
+            {
+                "trace_id": row["trace_id"],
+                "service_name": row["service_name"],
+                "root_span_name": row["root_span_name"],
+                "start_time": row["start_time"],
+                "duration_ms": float(row["duration_ms"]),
+                "span_count": int(row["span_count"]),
+                "error_count": int(row["error_count"]),
+                "status": "ERROR" if int(row["error_count"]) > 0 else "OK",
+            }
+            for row in rows
+        ]
+
+    def get_trace(self, trace_id: str) -> dict[str, Any] | None:
+        """Fetch all spans for a specific 32-hex trace ID."""
+        if not _TRACE_ID_RE.match(trace_id):
+            return None
+
+        sql = """
+            SELECT
+                TraceId AS trace_id,
+                SpanId AS span_id,
+                ParentSpanId AS parent_span_id,
+                ServiceName AS service_name,
+                SpanName AS span_name,
+                SpanKind AS span_kind,
+                Timestamp AS start_time,
+                round(Duration / 1000000.0, 3) AS duration_ms,
+                StatusCode AS status_code,
+                StatusMessage AS status_message,
+                SpanAttributes AS span_attributes,
+                ResourceAttributes AS resource_attributes
+            FROM otel_traces
+            WHERE TraceId = {trace_id:String}
+            ORDER BY Timestamp ASC
+            LIMIT 500
+        """
+        rows = self._query(sql, {"trace_id": trace_id})
+        if not rows:
+            return None
+
+        services = sorted({str(r["service_name"]) for r in rows})
+        spans = [
+            {
+                "trace_id": row["trace_id"],
+                "span_id": row["span_id"],
+                "parent_span_id": row["parent_span_id"],
+                "service_name": row["service_name"],
+                "span_name": row["span_name"],
+                "span_kind": row["span_kind"],
+                "start_time": row["start_time"],
+                "duration_ms": float(row["duration_ms"]),
+                "status_code": row["status_code"],
+                "status_message": row["status_message"],
+                "span_attributes": dict(row.get("span_attributes") or {}),
+                "resource_attributes": dict(row.get("resource_attributes") or {}),
+            }
+            for row in rows
+        ]
+        return {
+            "trace_id": trace_id,
+            "span_count": len(spans),
+            "services": services,
+            "spans": spans,
+        }
+
+
+class PrometheusClient:
+    """HTTP client for Prometheus instant queries and target health."""
+
+    def __init__(self, base_url: str | None, timeout: float = 5.0) -> None:
+        self.configured = bool(base_url)
+        self.base_url = base_url.rstrip("/") if base_url else None
+        self.timeout = timeout
+
+    def check_health(self) -> str:
+        """Probe Prometheus /-/healthy."""
+        if not self.configured or not self.base_url:
+            return "not_configured"
+        try:
+            resp = httpx.get(f"{self.base_url}/-/healthy", timeout=2.0)
+            return "ok" if resp.status_code == 200 else "unavailable"
+        except httpx.HTTPError:
+            logger.warning("Prometheus health check failed.")
+            return "unavailable"
+
+    def _instant_query(self, promql: str) -> list[dict[str, Any]]:
+        if not self.configured or not self.base_url:
+            raise TelemetryStorageUnavailableError("Prometheus is not configured.")
+        try:
+            resp = httpx.get(
+                f"{self.base_url}/api/v1/query",
+                params={"query": promql},
+                timeout=self.timeout,
+            )
+            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            logger.warning("Prometheus query failed: %s", type(exc).__name__)
+            raise TelemetryStorageUnavailableError("Prometheus is unreachable.") from exc
+
+        payload = resp.json()
+        return list(payload.get("data", {}).get("result", []))
+
+    def get_pipeline_metrics(self) -> dict[str, Any]:
+        """Return real collector pipeline and application metrics from Prometheus."""
+        if not self.configured or not self.base_url:
+            raise TelemetryStorageUnavailableError("Prometheus is not configured.")
+
+        try:
+            targets_resp = httpx.get(f"{self.base_url}/api/v1/targets", timeout=self.timeout)
+            targets_resp.raise_for_status()
+            active_targets = targets_resp.json().get("data", {}).get("activeTargets", [])
+        except httpx.HTTPError as exc:
+            raise TelemetryStorageUnavailableError("Prometheus is unreachable.") from exc
+
+        targets_total = len(active_targets)
+        targets_up = sum(1 for t in active_targets if t.get("health") == "up")
+
+        collector_queries = [
+            "otelcol_receiver_accepted_spans_total",
+            "otelcol_exporter_sent_spans_total",
+            "otelcol_exporter_send_failed_spans_total",
+            "otelcol_exporter_queue_size",
+        ]
+        app_queries = [
+            "nexus_demo_http_requests_total",
+            "nexus_demo_http_request_duration_ms_count",
+        ]
+
+        collector_metrics = self._collect_samples(collector_queries)
+        application_metrics = self._collect_samples(app_queries)
+
+        return {
+            "prometheus_url": self.base_url,
+            "targets_up": targets_up,
+            "targets_total": targets_total,
+            "collector_metrics": collector_metrics,
+            "application_metrics": application_metrics,
+        }
+
+    def _collect_samples(self, queries: list[str]) -> list[dict[str, Any]]:
+        samples: list[dict[str, Any]] = []
+        for metric_name in queries:
+            for item in self._instant_query(metric_name):
+                metric_labels = dict(item.get("metric", {}))
+                name = metric_labels.pop("__name__", metric_name)
+                raw_val = item.get("value", [0, "0"])[1]
+                samples.append(
+                    {
+                        "metric_name": name,
+                        "labels": metric_labels,
+                        "value": float(raw_val),
+                    }
+                )
+        return samples
+
+
+class TelemetryManager:
+    """Encapsulates ClickHouse and Prometheus clients on app.state."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.clickhouse = ClickHouseTelemetryClient(
+            host=settings.clickhouse_host,
+            port=settings.clickhouse_port,
+            database=settings.clickhouse_db,
+            user=settings.clickhouse_user,
+            password=settings.clickhouse_password,
+        )
+        self.prometheus = PrometheusClient(base_url=settings.prometheus_url)
+
+
+def get_telemetry_manager(request: Request) -> TelemetryManager:
+    """FastAPI dependency returning the configured TelemetryManager."""
+    manager: TelemetryManager | None = getattr(request.app.state, "telemetry", None)
+    if manager is None:
+        raise TelemetryStorageUnavailableError("Telemetry manager is not initialized.")
+    return manager

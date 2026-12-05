@@ -1,11 +1,17 @@
 name: nexus
 
+networks:
+  nexus_internal:
+    driver: bridge
+
 services:
   postgres:
     image: postgres:16-alpine
     container_name: nexus-postgres
-    profiles: ["postgres"]
-    restart: unless-stopped
+    profiles: ["postgres", "telemetry"]
+    restart: on-failure:5
+    networks:
+      - nexus_internal
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-nexus}
       POSTGRES_USER: ${POSTGRES_USER:-nexus}
@@ -14,6 +20,7 @@ services:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - nexus_pgdata:/var/lib/postgresql/data
+    mem_limit: 512m
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nexus} -d ${POSTGRES_DB:-nexus}"]
       interval: 10s
@@ -23,29 +30,35 @@ services:
   clickhouse:
     image: clickhouse/clickhouse-server:24.8-alpine
     container_name: nexus-clickhouse
-    profiles: ["clickhouse"]
-    restart: unless-stopped
+    profiles: ["clickhouse", "telemetry"]
+    restart: on-failure:5
+    networks:
+      - nexus_internal
     environment:
       CLICKHOUSE_DB: ${CLICKHOUSE_DB:-nexus_telemetry}
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-nexus}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD must be set}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
     ports:
       - "127.0.0.1:${CLICKHOUSE_PORT:-8123}:8123"
-      - "127.0.0.1:${CLICKHOUSE_NATIVE_PORT:-9000}:9000"
     volumes:
       - nexus_clickhouse_data:/var/lib/clickhouse
       - ../clickhouse/init-db.sql:/docker-entrypoint-initdb.d/01-init-db.sql:ro
+    mem_limit: 1024m
     healthcheck:
-      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1"]
+      test: ["CMD-SHELL", "clickhouse-client --query 'SELECT 1' || exit 1"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 10
+      start_period: 20s
 
   prometheus:
     image: prom/prometheus:v2.54.1
     container_name: nexus-prometheus
-    profiles: ["prometheus"]
-    restart: unless-stopped
+    profiles: ["prometheus", "telemetry"]
+    restart: on-failure:5
+    networks:
+      - nexus_internal
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
@@ -55,6 +68,7 @@ services:
     volumes:
       - ../prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - nexus_prometheus_data:/prometheus
+    mem_limit: 512m
     healthcheck:
       test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:9090/-/healthy || exit 1"]
       interval: 15s
@@ -64,23 +78,34 @@ services:
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.111.0
     container_name: nexus-otel-collector
-    profiles: ["otel"]
-    restart: unless-stopped
+    profiles: ["otel", "telemetry"]
+    restart: on-failure:5
+    networks:
+      - nexus_internal
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-nexus_telemetry}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-nexus}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD must be set}
     command: ["--config=/etc/otelcol/config.yaml"]
     ports:
       - "127.0.0.1:4317:4317"
       - "127.0.0.1:4318:4318"
+      - "127.0.0.1:8888:8888"
       - "127.0.0.1:8889:8889"
+      - "127.0.0.1:13133:13133"
     volumes:
       - ../otel/otel-collector-config.yaml:/etc/otelcol/config.yaml:ro
+    mem_limit: 512m
     healthcheck:
-      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:13133/ || exit 1"]
-      interval: 15s
+      test: ["CMD", "/otelcol-contrib", "validate", "--config=/etc/otelcol/config.yaml"]
+      interval: 30s
       timeout: 5s
-      retries: 5
+      retries: 3
 
 volumes:
   nexus_pgdata:
   nexus_clickhouse_data:
   nexus_prometheus_data:
-

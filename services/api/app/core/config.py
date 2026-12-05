@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     """Typed runtime configuration for the NEXUS API service."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(".env", "../../.env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -36,6 +36,16 @@ class Settings(BaseSettings):
     postgres_password: str | None = Field(default=None, alias="POSTGRES_PASSWORD")
 
     database_echo: bool = Field(default=False, alias="DATABASE_ECHO")
+
+    # ClickHouse telemetry analytics configuration
+    clickhouse_host: str | None = Field(default=None, alias="CLICKHOUSE_HOST")
+    clickhouse_port: int = Field(default=8123, alias="CLICKHOUSE_PORT")
+    clickhouse_db: str = Field(default="nexus_telemetry", alias="CLICKHOUSE_DB")
+    clickhouse_user: str | None = Field(default=None, alias="CLICKHOUSE_USER")
+    clickhouse_password: str | None = Field(default=None, alias="CLICKHOUSE_PASSWORD")
+
+    # Prometheus metrics configuration
+    prometheus_url: str | None = Field(default=None, alias="PROMETHEUS_URL")
 
     def resolve_database_url(self) -> str | None:
         """Return configured DATABASE_URL or assemble a psycopg PostgreSQL URL."""

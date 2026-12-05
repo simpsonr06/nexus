@@ -36,6 +36,13 @@ class DatabaseUnavailableError(NexusError):
     code = "database_unavailable"
 
 
+class TelemetryStorageUnavailableError(NexusError):
+    """Raised when ClickHouse or Prometheus is unconfigured or unreachable."""
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "telemetry_storage_unavailable"
+
+
 def _error_payload(code: str, message: str, details: Any = None) -> dict[str, Any]:
     payload: dict[str, Any] = {"error": {"code": code, "message": message}}
     if details is not None:

@@ -9,21 +9,24 @@ from fastapi import FastAPI
 
 from app.api.routes.health import router as health_router
 from app.api.routes.projects import router as projects_router
+from app.api.routes.telemetry import router as telemetry_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.database.session import DatabaseManager
+from app.services.telemetry_client import TelemetryManager
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Manage startup and shutdown of database resources."""
+    """Manage startup and shutdown of database and telemetry clients."""
     settings: Settings = app.state.settings
     db_manager = DatabaseManager(
         database_url=settings.resolve_database_url(),
         echo=settings.database_echo,
     )
     app.state.db = db_manager
+    app.state.telemetry = TelemetryManager(settings=settings)
     try:
         yield
     finally:
@@ -48,6 +51,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(projects_router)
+    app.include_router(telemetry_router)
 
     return app
 
