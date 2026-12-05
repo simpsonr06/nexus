@@ -87,3 +87,4 @@ def test_telemetry_overview_returns_real_client_data(monkeypatch) -> None:  # ty
         "avg_duration_ms": 14.5,
         "prometheus_status": "ok",
     }
+

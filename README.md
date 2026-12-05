@@ -67,6 +67,7 @@ nexus/
 
 - [System Overview](docs/architecture/system-overview.md)
 - [Backend Architecture](docs/architecture/backend-architecture.md)
+- [Frontend Architecture](docs/architecture/frontend-architecture.md)
 - [Database Design](docs/architecture/database-design.md)
 - [Telemetry Pipeline Architecture](docs/architecture/telemetry-pipeline.md)
 - [OpenTelemetry Collector Architecture](docs/architecture/otel-collector.md)
@@ -74,6 +75,7 @@ nexus/
 - [ADR-001: Modular Monolith Architecture](docs/decisions/ADR-001-modular-monolith.md)
 - [ADR-002: Telemetry & Data Separation Architecture](docs/decisions/ADR-002-telemetry-architecture.md)
 - [Local Development Runbook](docs/runbooks/local-development.md)
+- [Frontend Development Runbook](docs/runbooks/frontend-development.md)
 - [Telemetry Development Runbook](docs/runbooks/telemetry-development.md)
 - [Troubleshooting Runbook](docs/runbooks/troubleshooting.md)
 - [Telemetry Troubleshooting Runbook](docs/runbooks/telemetry-troubleshooting.md)
@@ -109,4 +111,23 @@ nexus/
    - OpenAPI docs: `GET /docs`
 
 See [docs/runbooks/local-development.md](docs/runbooks/local-development.md) for Docker Compose profiles and Alembic migrations.
+
+---
+
+## Frontend Setup & Running Locally
+
+1. **Install dependencies and run the Next.js dashboard on port `3001`**:
+   ```powershell
+   Set-Location apps/web
+   npm install
+   npm run dev
+   ```
+   Open `http://127.0.0.1:3001` in your browser (with the backend running on `http://127.0.0.1:8000`).
+2. **Run frontend checks**:
+   ```powershell
+   Set-Location apps/web
+   npm run typecheck
+   npm run test
+   npm run build
+   ```
 

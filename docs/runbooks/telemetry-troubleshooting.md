@@ -17,3 +17,4 @@
 
 - Confirm Prometheus scrape targets are `up` at `http://127.0.0.1:9090/targets` or via `GET /api/v1/telemetry/metrics`.
 - Wait at least one `scrape_interval` (`5s`) plus `PeriodicExportingMetricReader` interval (`2s`) after sending HTTP requests.
+

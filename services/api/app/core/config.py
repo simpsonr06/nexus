@@ -47,6 +47,17 @@ class Settings(BaseSettings):
     # Prometheus metrics configuration
     prometheus_url: str | None = Field(default=None, alias="PROMETHEUS_URL")
 
+    # CORS origins for frontend
+    cors_origins_raw: str = Field(
+        default="http://localhost:3001,http://127.0.0.1:3001",
+        alias="CORS_ORIGINS",
+    )
+
+    @property
+    def cors_origins(self) -> list[str]:
+        """Parse comma-separated CORS origins."""
+        return [o.strip() for o in self.cors_origins_raw.split(",") if o.strip()]
+
     def resolve_database_url(self) -> str | None:
         """Return configured DATABASE_URL or assemble a psycopg PostgreSQL URL."""
         if self.database_url:

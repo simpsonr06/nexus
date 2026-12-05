@@ -1,0 +1,133 @@
+"use client";
+
+import { useQuery } from "@tanstack/react-query";
+import {
+  Background,
+  Controls,
+  type Edge,
+  MarkerType,
+  type Node,
+  ReactFlow,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import { useMemo, useState } from "react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { StatePanel } from "@/components/ui/state-panel";
+import { nexusApi, NexusApiError } from "@/lib/api/client";
+import { formatDurationMs } from "@/lib/utils";
+
+export default function ServiceMapPage() {
+  const [windowMinutes, setWindowMinutes] = useState(60);
+
+  const mapQuery = useQuery({
+    queryKey: ["service-map", windowMinutes],
+    queryFn: ({ signal }) => nexusApi.getServiceMap(windowMinutes, signal),
+  });
+
+  const { nodes, edges } = useMemo(() => {
+    const rawNodes = mapQuery.data?.nodes ?? [];
+    const rawEdges = mapQuery.data?.edges ?? [];
+
+    const flowNodes: Node[] = rawNodes.map((n, index) => ({
+      id: n.service_name,
+      position: { x: 80 + (index % 3) * 280, y: 80 + Math.floor(index / 3) * 160 },
+      data: {
+        label: `${n.service_name}\n${n.span_count} spans · ${n.error_count} errors · ${formatDurationMs(n.avg_duration_ms)}`,
+      },
+      style: {
+        background: "#111827",
+        color: "#F8FAFC",
+        border: n.error_count > 0 ? "1px solid #EF4444" : "1px solid #38BDF8",
+        borderRadius: "8px",
+        padding: "10px 14px",
+        fontSize: "12px",
+        whiteSpace: "pre-line",
+        width: 220,
+      },
+    }));
+
+    const flowEdges: Edge[] = rawEdges.map((e) => ({
+      id: `${e.source}->${e.target}`,
+      source: e.source,
+      target: e.target,
+      label: `${e.call_count} calls (${e.error_count} err)`,
+      markerEnd: { type: MarkerType.ArrowClosed, color: "#38BDF8" },
+      style: { stroke: e.error_count > 0 ? "#EF4444" : "#38BDF8", strokeWidth: 1.5 },
+      labelStyle: { fill: "#94A3B8", fontSize: 10 },
+    }));
+
+    return { nodes: flowNodes, edges: flowEdges };
+  }, [mapQuery.data]);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight">Service Map</h1>
+          <p className="text-xs text-mutedForeground">
+            Interactive dependency graph derived strictly from trace parent-child spans
+          </p>
+        </div>
+
+        <select
+          aria-label="Service map time window"
+          value={windowMinutes}
+          onChange={(e) => setWindowMinutes(Number(e.target.value))}
+          className="h-8 rounded-md border border-borderSubtle bg-surface px-2.5 text-xs text-foreground"
+        >
+          <option value={15}>Last 15m</option>
+          <option value={60}>Last 1h</option>
+          <option value={360}>Last 6h</option>
+          <option value={1440}>Last 24h</option>
+        </select>
+      </div>
+
+      {mapQuery.isLoading ? (
+        <StatePanel
+          kind="loading"
+          title="Building service map"
+          description="Deriving service nodes and edges from ClickHouse spans..."
+        />
+      ) : mapQuery.isError ? (
+        <StatePanel
+          kind={
+            mapQuery.error instanceof NexusApiError &&
+            mapQuery.error.status === 503
+              ? "unavailable"
+              : "error"
+          }
+          title="Service map unavailable"
+          description={mapQuery.error.message}
+          onRetry={() => mapQuery.refetch()}
+        />
+      ) : nodes.length === 0 ? (
+        <StatePanel
+          kind="empty"
+          title="Insufficient trace data for service map"
+          description="No services were observed in the selected time window. Send traffic to instrumented services."
+        />
+      ) : (
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between">
+            <CardTitle>
+              Topology ({nodes.length} services, {edges.length} cross-service edges)
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {edges.length === 0 && (
+              <p className="rounded border border-borderSubtle bg-background px-3 py-2 text-xs text-mutedForeground">
+                Only single-service traces were observed in this window; no cross-service parent-child calls exist yet.
+              </p>
+            )}
+            <div className="h-[420px] w-full rounded-md border border-borderSubtle bg-background">
+              <ReactFlow nodes={nodes} edges={edges} fitView>
+                <Background color="#1F2937" gap={18} />
+                <Controls />
+              </ReactFlow>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}

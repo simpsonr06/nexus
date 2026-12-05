@@ -1,0 +1,133 @@
+"use client";
+
+import {
+  Activity,
+  AlertOctagon,
+  GitBranch,
+  LayoutDashboard,
+  Network,
+  Rocket,
+  Server,
+  Settings,
+} from "lucide-react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { nexusApi } from "@/lib/api/client";
+import { cn } from "@/lib/utils";
+import { Badge } from "@/components/ui/badge";
+
+const NAV_ITEMS = [
+  { href: "/", label: "Overview", icon: LayoutDashboard },
+  { href: "/services", label: "Services", icon: Server },
+  { href: "/traces", label: "Trace Explorer", icon: Activity },
+  { href: "/service-map", label: "Service Map", icon: Network },
+  { href: "/deployments", label: "Deployments", icon: Rocket },
+  { href: "/incidents", label: "Incidents", icon: AlertOctagon },
+  { href: "/settings", label: "Settings", icon: Settings },
+];
+
+export function AppShell({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+
+  const healthQuery = useQuery({
+    queryKey: ["api-health"],
+    queryFn: ({ signal }) => nexusApi.getHealth(signal),
+    refetchInterval: 30_000,
+  });
+
+  return (
+    <div className="flex min-h-screen bg-background text-foreground">
+      <aside className="hidden w-60 shrink-0 flex-col border-r border-borderSubtle bg-surface md:flex">
+        <div className="flex h-14 items-center gap-2.5 border-b border-borderSubtle px-5">
+          <div className="flex h-7 w-7 items-center justify-center rounded-md border border-sky-500/40 bg-sky-500/15 text-sky-400">
+            <GitBranch className="h-4 w-4" />
+          </div>
+          <div>
+            <p className="text-sm font-semibold tracking-wide text-foreground">
+              NEXUS
+            </p>
+            <p className="text-[10px] uppercase tracking-wider text-mutedForeground">
+              Reliability Platform
+            </p>
+          </div>
+        </div>
+
+        <nav aria-label="Main navigation" className="flex-1 space-y-1 p-3">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active =
+              item.href === "/"
+                ? pathname === "/"
+                : pathname.startsWith(item.href);
+
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={cn(
+                  "flex items-center gap-2.5 rounded-md px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accentPrimary",
+                  active
+                    ? "bg-surfaceElevated text-foreground border border-borderStrong"
+                    : "text-mutedForeground hover:bg-surfaceElevated/60 hover:text-foreground border border-transparent",
+                )}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-borderSubtle p-4 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-mutedForeground">API Status</span>
+            {healthQuery.isLoading ? (
+              <Badge variant="default">Checking</Badge>
+            ) : healthQuery.isError ? (
+              <Badge variant="danger">Offline</Badge>
+            ) : (
+              <Badge variant="success">Connected</Badge>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-14 items-center justify-between border-b border-borderSubtle bg-surface/80 px-4 backdrop-blur md:px-6">
+          <div className="flex items-center gap-3 md:hidden">
+            <span className="text-sm font-semibold">NEXUS</span>
+          </div>
+          <nav
+            aria-label="Mobile navigation"
+            className="flex items-center gap-2 overflow-x-auto md:hidden"
+          >
+            {NAV_ITEMS.map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={cn(
+                  "whitespace-nowrap rounded px-2 py-1 text-xs",
+                  pathname === item.href
+                    ? "bg-surfaceElevated text-foreground"
+                    : "text-mutedForeground",
+                )}
+              >
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+          <div className="hidden items-center gap-2 text-xs text-mutedForeground md:flex">
+            <span>Observability & Service Intelligence</span>
+          </div>
+          <div className="hidden items-center gap-2 md:flex">
+            <Badge variant="info">v{healthQuery.data?.version ?? "0.1.0"}</Badge>
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 md:p-6">{children}</main>
+      </div>
+    </div>
+  );
+}

@@ -51,6 +51,8 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 .tsbuildinfo
+playwright-report/
+test-results/
 
 # Docker & Local Data Volumes
 *.pid

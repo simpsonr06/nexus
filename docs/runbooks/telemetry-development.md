@@ -59,3 +59,4 @@ services/api/.venv/Scripts/python.exe -m pytest services/api/tests services/samp
 # Live end-to-end telemetry acceptance test (requires running Docker telemetry profile)
 $env:NEXUS_RUN_E2E="1"; services/api/.venv/Scripts/python.exe -m pytest tests/e2e/test_telemetry_e2e.py -v
 ```
+

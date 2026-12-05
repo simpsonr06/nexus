@@ -101,3 +101,31 @@ class PipelineMetricsResponse(BaseModel):
     targets_total: int
     collector_metrics: list[MetricSample]
     application_metrics: list[MetricSample]
+
+
+class ServiceMapNode(BaseModel):
+    """Service node in the dependency graph."""
+
+    service_name: str
+    span_count: int
+    error_count: int
+    avg_duration_ms: float
+
+
+class ServiceMapEdge(BaseModel):
+    """Directed service-to-service call edge derived from parent-child spans."""
+
+    source: str
+    target: str
+    call_count: int
+    error_count: int
+    avg_duration_ms: float
+
+
+class ServiceMapResponse(BaseModel):
+    """Service dependency graph derived from ClickHouse trace data."""
+
+    window_minutes: int
+    nodes: list[ServiceMapNode]
+    edges: list[ServiceMapEdge]
+

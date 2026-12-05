@@ -47,3 +47,4 @@ def configure_telemetry(
     metrics.set_meter_provider(meter_provider)
 
     return tracer_provider, meter_provider
+

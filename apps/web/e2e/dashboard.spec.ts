@@ -1,0 +1,46 @@
+import { expect, test } from "@playwright/test";
+
+test("live NEXUS dashboard navigates all sections and inspects real trace", async ({
+  page,
+}) => {
+  await page.goto("/");
+
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  await expect(page.getByText("Total Traces")).toBeVisible();
+  await expect(page.getByText("Recent Traces")).toBeVisible();
+
+  // Navigate to Services and verify real discovered service
+  await page.getByRole("link", { name: "Services" }).click();
+  await expect(page.getByRole("heading", { name: "Services" })).toBeVisible();
+  await expect(page.getByText("nexus-demo-store").first()).toBeVisible();
+
+  // Navigate to Trace Explorer and open a real trace waterfall
+  await page.getByRole("link", { name: "Trace Explorer" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Trace Explorer" }),
+  ).toBeVisible();
+  const firstTraceRow = page.locator("tbody tr").first();
+  await expect(firstTraceRow).toBeVisible();
+  await firstTraceRow.click();
+  await expect(page.getByText(/Span Inspector/)).toBeVisible();
+
+  // Navigate to Service Map, Deployments, Incidents, Settings
+  await page.getByRole("link", { name: "Service Map" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Service Map" }),
+  ).toBeVisible();
+
+  await page.getByRole("link", { name: "Deployments" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Deployments" }),
+  ).toBeVisible();
+
+  await page.getByRole("link", { name: "Incidents" }).click();
+  await expect(page.getByRole("heading", { name: "Incidents" })).toBeVisible();
+
+  await page.getByRole("link", { name: "Settings" }).click();
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "API Connectivity" }),
+  ).toBeVisible();
+});

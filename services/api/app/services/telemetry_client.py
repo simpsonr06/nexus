@@ -259,6 +259,51 @@ class ClickHouseTelemetryClient:
             "spans": spans,
         }
 
+    def get_service_map(self, window_minutes: int) -> dict[str, Any]:
+        """Derive service nodes and directed parent-child edges from otel_traces."""
+        nodes = self.list_services(window_minutes=window_minutes, limit=50)
+        edge_sql = """
+            SELECT
+                p.ServiceName AS source,
+                c.ServiceName AS target,
+                count() AS call_count,
+                countIf(c.StatusCode IN ('STATUS_CODE_ERROR', 'Error')) AS error_count,
+                round(ifNull(avg(c.Duration) / 1000000.0, 0), 3) AS avg_duration_ms
+            FROM otel_traces AS c
+            INNER JOIN otel_traces AS p
+                ON c.TraceId = p.TraceId AND c.ParentSpanId = p.SpanId
+            WHERE c.Timestamp >= now() - INTERVAL {window_minutes:UInt32} MINUTE
+              AND c.ParentSpanId != ''
+              AND c.ServiceName != p.ServiceName
+            GROUP BY source, target
+            ORDER BY call_count DESC
+            LIMIT 100
+        """
+        edge_rows = self._query(edge_sql, {"window_minutes": window_minutes})
+        edges = [
+            {
+                "source": row["source"],
+                "target": row["target"],
+                "call_count": int(row["call_count"]),
+                "error_count": int(row["error_count"]),
+                "avg_duration_ms": float(row["avg_duration_ms"]),
+            }
+            for row in edge_rows
+        ]
+        return {
+            "window_minutes": window_minutes,
+            "nodes": [
+                {
+                    "service_name": n["service_name"],
+                    "span_count": n["span_count"],
+                    "error_count": n["error_count"],
+                    "avg_duration_ms": n["avg_duration_ms"],
+                }
+                for n in nodes
+            ],
+            "edges": edges,
+        }
+
 
 class PrometheusClient:
     """HTTP client for Prometheus instant queries and target health."""
@@ -370,3 +415,4 @@ def get_telemetry_manager(request: Request) -> TelemetryManager:
     if manager is None:
         raise TelemetryStorageUnavailableError("Telemetry manager is not initialized.")
     return manager
+

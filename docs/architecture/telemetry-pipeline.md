@@ -27,3 +27,4 @@ Per [ADR-002](../decisions/ADR-002-telemetry-architecture.md):
 - **Parameterized ClickHouse Queries**: All `services/api` queries use ClickHouse HTTP bound parameters (`{trace_id:String}`, `{window_minutes:UInt32}`, `{limit:UInt32}`).
 - **Bounded Queries**: `window_minutes` is capped at `10080` (7 days), `limit` at `100`, `offset` at `5000`, and trace span retrieval at `500` spans per trace.
 - **Explicit Unavailability**: If ClickHouse or Prometheus is unconfigured or unreachable, NEXUS returns `503 Service Unavailable` (`telemetry_storage_unavailable`) rather than fabricated statistics.
+

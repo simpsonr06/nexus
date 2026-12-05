@@ -30,3 +30,4 @@ The Collector exposes internal Prometheus metrics on `0.0.0.0:8888/metrics` (scr
 - `otelcol_exporter_queue_size`
 
 Health reporting (`/health` on `services/api` and `:13133` on the Collector) does **not** depend on ClickHouse or Prometheus ingestion succeeding.
+

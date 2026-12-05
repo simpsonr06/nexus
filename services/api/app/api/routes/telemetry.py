@@ -11,6 +11,7 @@ from app.core.exceptions import NotFoundError
 from app.schemas.telemetry import (
     PipelineMetricsResponse,
     ServiceListResponse,
+    ServiceMapResponse,
     ServiceSummary,
     TelemetryOverviewResponse,
     TraceDetailResponse,
@@ -118,3 +119,18 @@ def get_pipeline_metrics(
     """Retrieve real collector and application metrics from Prometheus."""
     data = telemetry.prometheus.get_pipeline_metrics()
     return PipelineMetricsResponse(**data)
+
+
+@router.get(
+    "/service-map",
+    response_model=ServiceMapResponse,
+    status_code=status.HTTP_200_OK,
+)
+def get_service_map(
+    window_minutes: int = Query(default=60, ge=1, le=10080),
+    telemetry: TelemetryManager = Depends(get_telemetry_manager),
+) -> ServiceMapResponse:
+    """Return service dependency graph derived from real trace parent-child spans."""
+    data = telemetry.clickhouse.get_service_map(window_minutes=window_minutes)
+    return ServiceMapResponse(**data)
+
