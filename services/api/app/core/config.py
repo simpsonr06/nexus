@@ -59,6 +59,11 @@ class Settings(BaseSettings):
         default=30, ge=10, le=3600, alias="ALERT_EVALUATION_INTERVAL_SEC"
     )
 
+    # Minimum sample thresholds and historical SLI rollup configuration
+    sli_min_samples_alert: int = Field(default=10, ge=1, le=10000, alias="SLI_MIN_SAMPLES_ALERT")
+    sli_min_samples_slo: int = Field(default=20, ge=1, le=100000, alias="SLI_MIN_SAMPLES_SLO")
+    sli_rollup_enabled: bool = Field(default=True, alias="SLI_ROLLUP_ENABLED")
+
     # Authentication & API protection (no hardcoded production secret)
     nexus_jwt_secret: str | None = Field(default=None, alias="NEXUS_JWT_SECRET")
     jwt_access_ttl_minutes: int = Field(default=15, ge=1, le=120, alias="JWT_ACCESS_TTL_MINUTES")

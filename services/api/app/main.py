@@ -24,6 +24,7 @@ from app.core.logging import configure_logging
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.database.session import DatabaseManager
 from app.services.alert_evaluator import evaluate_all_rules
+from app.services.sli_aggregator import aggregate_hourly_sli_buckets
 from app.services.telemetry_client import TelemetryManager
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,16 @@ def _run_sync_evaluation(
 ) -> None:
     session = db_manager.create_session()
     try:
+        if get_settings().sli_rollup_enabled and not stop_event.is_set():
+            try:
+                aggregate_hourly_sli_buckets(
+                    db=session,
+                    ch_client=telemetry_manager.clickhouse,
+                    lookback_hours=72,
+                )
+            except Exception as exc:
+                logger.warning("Background SLI hourly rollup failed: %s", type(exc).__name__)
+                session.rollback()
         evaluate_all_rules(
             db=session,
             ch_client=telemetry_manager.clickhouse,

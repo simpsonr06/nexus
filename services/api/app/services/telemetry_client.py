@@ -19,6 +19,31 @@ logger = logging.getLogger(__name__)
 _TRACE_ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 _RETRYABLE_STATUS_CODES = frozenset({502, 503, 504})
 
+# Service-level request denominator: count incoming entry spans (Server/Consumer)
+# or true root Internal/Unspecified spans, while excluding child Internal/Client/Producer
+# spans and malformed records with missing identifiers or implausible (>=24h) durations.
+_ENTRY_SPAN_PREDICATE = """
+    ServiceName != ''
+    AND SpanId != ''
+    AND TraceId != ''
+    AND Duration < 86400000000000
+    AND (
+        SpanKind IN ('Server', 'SPAN_KIND_SERVER', 'Consumer', 'SPAN_KIND_CONSUMER')
+        OR (
+            SpanKind IN ('Internal', 'Unspecified', 'SPAN_KIND_INTERNAL', 'SPAN_KIND_UNSPECIFIED', '')
+            AND ParentSpanId = ''
+        )
+    )
+"""
+
+_ERROR_PREDICATE = """
+    (
+        StatusCode IN ('STATUS_CODE_ERROR', 'Error')
+        OR toInt64OrZero(SpanAttributes['http.status_code']) >= 500
+        OR toInt64OrZero(SpanAttributes['http.response.status_code']) >= 500
+    )
+"""
+
 
 def _request_with_retry(
     client: httpx.Client,
@@ -449,18 +474,21 @@ class ClickHouseTelemetryClient:
         window_minutes: int,
         latency_threshold_ms: float | None = None,
     ) -> dict[str, Any]:
-        """Compute SLI metrics and sample error trace IDs for a service window."""
+        """Compute service-level request SLI metrics over valid entry spans."""
         threshold = latency_threshold_ms if latency_threshold_ms is not None else 0.0
-        sql = """
+        sql = f"""
             SELECT
-                count() AS total_spans,
-                countIf(StatusCode IN ('STATUS_CODE_ERROR', 'Error')) AS error_spans,
+                count() AS total_requests,
+                countIf({_ERROR_PREDICATE}) AS error_requests,
                 round(ifNull(avg(Duration) / 1000000.0, 0), 3) AS avg_latency_ms,
-                round(ifNull(quantile(0.95)(Duration) / 1000000.0, 0), 3) AS p95_latency_ms,
-                countIf((Duration / 1000000.0) <= {latency_threshold_ms:Float64}) AS latency_compliant_spans
+                round(ifNull(quantileExact(0.50)(Duration) / 1000000.0, 0), 3) AS p50_latency_ms,
+                round(ifNull(quantileExact(0.95)(Duration) / 1000000.0, 0), 3) AS p95_latency_ms,
+                round(ifNull(quantileExact(0.99)(Duration) / 1000000.0, 0), 3) AS p99_latency_ms,
+                countIf((Duration / 1000000.0) <= {{latency_threshold_ms:Float64}}) AS latency_compliant_requests
             FROM otel_traces
-            WHERE ServiceName = {service_name:String}
-              AND Timestamp >= now() - INTERVAL {window_minutes:UInt32} MINUTE
+            WHERE ServiceName = {{service_name:String}}
+              AND Timestamp >= now() - INTERVAL {{window_minutes:UInt32}} MINUTE
+              AND {_ENTRY_SPAN_PREDICATE}
         """
         rows = self._query(
             sql,
@@ -471,17 +499,19 @@ class ClickHouseTelemetryClient:
             },
         )
         row = rows[0] if rows else {}
-        total = int(row.get("total_spans") or 0)
-        errors = int(row.get("error_spans") or 0)
+        total = int(row.get("total_requests") or 0)
+        errors = int(row.get("error_requests") or 0)
+        compliant = int(row.get("latency_compliant_requests") or 0)
 
         sample_rows: list[dict[str, Any]] = []
         if errors > 0:
-            sample_sql = """
+            sample_sql = f"""
                 SELECT DISTINCT TraceId AS trace_id
                 FROM otel_traces
-                WHERE ServiceName = {service_name:String}
-                  AND Timestamp >= now() - INTERVAL {window_minutes:UInt32} MINUTE
-                  AND StatusCode IN ('STATUS_CODE_ERROR', 'Error')
+                WHERE ServiceName = {{service_name:String}}
+                  AND Timestamp >= now() - INTERVAL {{window_minutes:UInt32}} MINUTE
+                  AND {_ENTRY_SPAN_PREDICATE}
+                  AND {_ERROR_PREDICATE}
                 ORDER BY Timestamp DESC
                 LIMIT 10
             """
@@ -490,14 +520,76 @@ class ClickHouseTelemetryClient:
                 {"service_name": service_name, "window_minutes": window_minutes},
             )
         return {
+            "total_requests": total,
+            "error_requests": errors,
             "total_spans": total,
             "error_spans": errors,
-            "error_rate": round(errors / total, 4) if total > 0 else 0.0,
+            "error_rate": round(errors / total, 6) if total > 0 else 0.0,
             "avg_latency_ms": float(row.get("avg_latency_ms") or 0.0),
+            "p50_latency_ms": float(row.get("p50_latency_ms") or 0.0),
             "p95_latency_ms": float(row.get("p95_latency_ms") or 0.0),
-            "latency_compliant_spans": int(row.get("latency_compliant_spans") or 0),
+            "p99_latency_ms": float(row.get("p99_latency_ms") or 0.0),
+            "latency_compliant_requests": compliant,
+            "latency_compliant_spans": compliant,
             "sample_error_trace_ids": [str(r["trace_id"]) for r in sample_rows],
         }
+
+    def get_hourly_sli_buckets(self, lookback_hours: int = 72) -> list[dict[str, Any]]:
+        """Aggregate valid entry spans into deterministic UTC hourly SLI + histogram buckets."""
+        sql = f"""
+            SELECT
+                ServiceName AS service_name,
+                formatDateTime(toStartOfHour(Timestamp), '%Y-%m-%dT%H:00:00Z') AS bucket_start,
+                count() AS total_requests,
+                countIf({_ERROR_PREDICATE}) AS error_requests,
+                round(ifNull(sum(Duration) / 1000000.0, 0), 6) AS latency_sum_ms,
+                count() AS latency_count,
+                countIf((Duration / 1000000.0) <= 5.0) AS le_5,
+                countIf((Duration / 1000000.0) > 5.0 AND (Duration / 1000000.0) <= 10.0) AS le_10,
+                countIf((Duration / 1000000.0) > 10.0 AND (Duration / 1000000.0) <= 25.0) AS le_25,
+                countIf((Duration / 1000000.0) > 25.0 AND (Duration / 1000000.0) <= 50.0) AS le_50,
+                countIf((Duration / 1000000.0) > 50.0 AND (Duration / 1000000.0) <= 100.0) AS le_100,
+                countIf((Duration / 1000000.0) > 100.0 AND (Duration / 1000000.0) <= 250.0) AS le_250,
+                countIf((Duration / 1000000.0) > 250.0 AND (Duration / 1000000.0) <= 500.0) AS le_500,
+                countIf((Duration / 1000000.0) > 500.0 AND (Duration / 1000000.0) <= 1000.0) AS le_1000,
+                countIf((Duration / 1000000.0) > 1000.0 AND (Duration / 1000000.0) <= 2500.0) AS le_2500,
+                countIf((Duration / 1000000.0) > 2500.0 AND (Duration / 1000000.0) <= 5000.0) AS le_5000,
+                countIf((Duration / 1000000.0) > 5000.0 AND (Duration / 1000000.0) <= 10000.0) AS le_10000,
+                countIf((Duration / 1000000.0) > 10000.0) AS gt_10000
+            FROM otel_traces
+            WHERE Timestamp >= toStartOfHour(now() - INTERVAL {{lookback_hours:UInt32}} HOUR)
+              AND {_ENTRY_SPAN_PREDICATE}
+            GROUP BY service_name, bucket_start
+            ORDER BY bucket_start ASC, service_name ASC
+        """
+        rows = self._query(sql, {"lookback_hours": lookback_hours})
+        buckets: list[dict[str, Any]] = []
+        for row in rows:
+            buckets.append(
+                {
+                    "service_name": str(row["service_name"]),
+                    "bucket_start": str(row["bucket_start"]),
+                    "total_requests": int(row.get("total_requests") or 0),
+                    "error_requests": int(row.get("error_requests") or 0),
+                    "latency_sum_ms": float(row.get("latency_sum_ms") or 0.0),
+                    "latency_count": int(row.get("latency_count") or 0),
+                    "latency_histogram": {
+                        "le_5": int(row.get("le_5") or 0),
+                        "le_10": int(row.get("le_10") or 0),
+                        "le_25": int(row.get("le_25") or 0),
+                        "le_50": int(row.get("le_50") or 0),
+                        "le_100": int(row.get("le_100") or 0),
+                        "le_250": int(row.get("le_250") or 0),
+                        "le_500": int(row.get("le_500") or 0),
+                        "le_1000": int(row.get("le_1000") or 0),
+                        "le_2500": int(row.get("le_2500") or 0),
+                        "le_5000": int(row.get("le_5000") or 0),
+                        "le_10000": int(row.get("le_10000") or 0),
+                        "gt_10000": int(row.get("gt_10000") or 0),
+                    },
+                }
+            )
+        return buckets
 
     def get_incident_evidence(
         self,

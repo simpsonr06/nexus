@@ -10,10 +10,12 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.exceptions import TelemetryStorageUnavailableError
 from app.database.models.alerting import AlertEvent, AlertRule, SloDefinition
 from app.database.models.deployment import Deployment
 from app.database.models.incident import Incident, IncidentEvent
+from app.services.sli_aggregator import query_slo_window_metrics
 from app.services.telemetry_client import ClickHouseTelemetryClient
 
 logger = logging.getLogger(__name__)
@@ -106,6 +108,10 @@ def _evaluate_all_rules_locked(
             continue
 
         now = _utc_now()
+        settings = get_settings()
+        min_samples = (
+            rule.min_samples if rule.min_samples is not None else settings.sli_min_samples_alert
+        )
         try:
             sli = ch_client.get_service_sli_metrics(
                 service_name=rule.service_name,
@@ -123,13 +129,15 @@ def _evaluate_all_rules_locked(
                     "outcome": "storage_unavailable",
                     "observed_value": None,
                     "threshold": rule.threshold,
+                    "sample_count": 0,
+                    "min_samples": min_samples,
                     "incident_id": None,
                 }
             )
             continue
 
-        total_spans = int(sli["total_spans"])
-        if total_spans == 0:
+        total_requests = int(sli.get("total_requests", sli.get("total_spans", 0)))
+        if total_requests < min_samples:
             rule.last_evaluated_at = now
             rule.last_outcome = "insufficient_data"
             db.commit()
@@ -141,6 +149,8 @@ def _evaluate_all_rules_locked(
                     "outcome": "insufficient_data",
                     "observed_value": None,
                     "threshold": rule.threshold,
+                    "sample_count": total_requests,
+                    "min_samples": min_samples,
                     "incident_id": None,
                 }
             )
@@ -174,6 +184,8 @@ def _evaluate_all_rules_locked(
                     "outcome": "ok",
                     "observed_value": observed,
                     "threshold": rule.threshold,
+                    "sample_count": total_requests,
+                    "min_samples": min_samples,
                     "incident_id": None,
                 }
             )
@@ -243,6 +255,8 @@ def _evaluate_all_rules_locked(
                     "outcome": "cooldown_active" if in_cooldown else "firing_deduplicated",
                     "observed_value": observed,
                     "threshold": rule.threshold,
+                    "sample_count": total_requests,
+                    "min_samples": min_samples,
                     "incident_id": active_incident.id,
                 }
             )
@@ -260,6 +274,8 @@ def _evaluate_all_rules_locked(
                     "outcome": "cooldown_active",
                     "observed_value": observed,
                     "threshold": rule.threshold,
+                    "sample_count": total_requests,
+                    "min_samples": min_samples,
                     "incident_id": None,
                 }
             )
@@ -321,6 +337,8 @@ def _evaluate_all_rules_locked(
                 "outcome": "firing_new_incident",
                 "observed_value": observed,
                 "threshold": rule.threshold,
+                "sample_count": total_requests,
+                "min_samples": min_samples,
                 "incident_id": incident.id,
             }
         )
@@ -336,13 +354,18 @@ def _evaluate_all_rules_locked(
 def compute_slo_status(
     slo: SloDefinition,
     ch_client: ClickHouseTelemetryClient,
+    db: Session | None = None,
 ) -> dict[str, Any]:
-    """Compute availability or latency SLI and error budget from ClickHouse."""
-    window_minutes = min(slo.window_days * 1440, 10080)
+    """Compute availability or latency SLI and error budget using raw + historical rollups."""
+    window_minutes = slo.window_days * 1440
+    settings = get_settings()
+    min_samples = slo.min_samples if slo.min_samples is not None else settings.sli_min_samples_slo
     try:
-        sli = ch_client.get_service_sli_metrics(
+        sli = query_slo_window_metrics(
+            db=db,
+            ch_client=ch_client,
             service_name=slo.service_name,
-            window_minutes=window_minutes,
+            window_days=slo.window_days,
             latency_threshold_ms=slo.latency_threshold_ms,
         )
     except TelemetryStorageUnavailableError:
@@ -358,14 +381,20 @@ def compute_slo_status(
             "error_budget_remaining_pct": None,
             "burn_rate": None,
             "window_minutes": window_minutes,
+            "min_samples": min_samples,
+            "data_source": "unavailable",
+            "historical_buckets_used": 0,
         }
 
-    total = int(sli["total_spans"])
-    if total == 0:
+    total = int(sli.get("total_requests", sli.get("total_spans", 0)))
+    data_source = str(sli.get("data_source", "raw_clickhouse"))
+    historical_buckets_used = int(sli.get("historical_buckets_used", 0))
+
+    if total < min_samples:
         return {
             "slo": slo,
             "status": "insufficient_data",
-            "total_events": 0,
+            "total_events": total,
             "good_events": 0,
             "bad_events": 0,
             "sli_percentage": None,
@@ -374,13 +403,16 @@ def compute_slo_status(
             "error_budget_remaining_pct": None,
             "burn_rate": None,
             "window_minutes": window_minutes,
+            "min_samples": min_samples,
+            "data_source": data_source,
+            "historical_buckets_used": historical_buckets_used,
         }
 
     if slo.sli_type == "latency" and slo.latency_threshold_ms is not None:
-        good = int(sli["latency_compliant_spans"])
+        good = int(sli.get("latency_compliant_requests", sli.get("latency_compliant_spans", 0)))
         bad = max(0, total - good)
     else:
-        bad = int(sli["error_spans"])
+        bad = int(sli.get("error_requests", sli.get("error_spans", 0)))
         good = max(0, total - bad)
 
     sli_pct = round((good / total) * 100.0, 4)
@@ -413,6 +445,9 @@ def compute_slo_status(
         "error_budget_remaining_pct": budget_remaining_pct,
         "burn_rate": burn_rate,
         "window_minutes": window_minutes,
+        "min_samples": min_samples,
+        "data_source": data_source,
+        "historical_buckets_used": historical_buckets_used,
     }
 
 

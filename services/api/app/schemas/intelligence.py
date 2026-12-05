@@ -27,6 +27,7 @@ class AlertRuleCreate(BaseModel):
     severity: SeverityType = "sev2"
     enabled: bool = True
     cooldown_minutes: int = Field(default=15, ge=1, le=1440)
+    min_samples: int | None = Field(default=None, ge=1, le=10000)
 
 
 class AlertRuleUpdate(BaseModel):
@@ -36,6 +37,7 @@ class AlertRuleUpdate(BaseModel):
     threshold: float | None = Field(default=None, gt=0)
     window_minutes: int | None = Field(default=None, ge=1, le=1440)
     cooldown_minutes: int | None = Field(default=None, ge=1, le=1440)
+    min_samples: int | None = Field(default=None, ge=1, le=10000)
 
 
 class AlertRuleRead(BaseModel):
@@ -52,6 +54,7 @@ class AlertRuleRead(BaseModel):
     severity: str
     enabled: bool
     cooldown_minutes: int
+    min_samples: int | None = None
     last_evaluated_at: datetime | None
     last_outcome: str | None
     created_at: datetime
@@ -103,6 +106,8 @@ class AlertEvaluationOutcome(BaseModel):
     ]
     observed_value: float | None = None
     threshold: float
+    sample_count: int = 0
+    min_samples: int = 10
     incident_id: uuid.UUID | None = None
 
 
@@ -209,6 +214,7 @@ class SloCreate(BaseModel):
     target_percentage: float = Field(gt=0.0, lt=100.0)
     latency_threshold_ms: float | None = Field(default=None, gt=0)
     window_days: int = Field(default=7, ge=1, le=90)
+    min_samples: int | None = Field(default=None, ge=1, le=100000)
     description: str | None = Field(default=None, max_length=1000)
 
 
@@ -224,6 +230,7 @@ class SloRead(BaseModel):
     target_percentage: float
     latency_threshold_ms: float | None
     window_days: int
+    min_samples: int | None = None
     description: str | None
     created_at: datetime
 
@@ -249,3 +256,8 @@ class SloStatusResponse(BaseModel):
     error_budget_remaining_pct: float | None
     burn_rate: float | None
     window_minutes: int
+    min_samples: int = 20
+    data_source: Literal["raw_clickhouse", "historical_rollup", "hybrid", "unavailable"] = (
+        "raw_clickhouse"
+    )
+    historical_buckets_used: int = 0

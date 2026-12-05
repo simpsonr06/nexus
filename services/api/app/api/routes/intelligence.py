@@ -367,7 +367,7 @@ def get_slo_status(
     slo = db.get(SloDefinition, slo_id)
     if slo is None:
         raise NotFoundError(f"SLO '{slo_id}' was not found.")
-    result = compute_slo_status(slo=slo, ch_client=telemetry.clickhouse)
+    result = compute_slo_status(slo=slo, ch_client=telemetry.clickhouse, db=db)
     return SloStatusResponse(
         **{**result, "slo": SloRead.model_validate(slo)},
     )
