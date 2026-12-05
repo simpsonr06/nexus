@@ -10,8 +10,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError
+from app.core.rate_limit import rate_limit
+from app.core.security import require_roles
 from app.database.models.alerting import AlertEvent, AlertRule, SloDefinition
 from app.database.models.deployment import Deployment
+from app.database.models.identity import User
 from app.database.models.incident import Incident, IncidentEvent
 from app.database.session import get_db
 from app.schemas.intelligence import (
@@ -51,7 +54,12 @@ def _utc_now() -> datetime:
 # --- Alert Rules & Evaluation ---
 
 
-@router.post("/alerts/rules", response_model=AlertRuleRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/alerts/rules",
+    response_model=AlertRuleRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_roles("admin"))],
+)
 def create_alert_rule(payload: AlertRuleCreate, db: Session = Depends(get_db)) -> AlertRule:
     """Create a threshold-based alert rule."""
     rule = AlertRule(**payload.model_dump())
@@ -61,7 +69,12 @@ def create_alert_rule(payload: AlertRuleCreate, db: Session = Depends(get_db)) -
     return rule
 
 
-@router.get("/alerts/rules", response_model=AlertRuleListResponse, status_code=status.HTTP_200_OK)
+@router.get(
+    "/alerts/rules",
+    response_model=AlertRuleListResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_roles("admin", "operator", "viewer"))],
+)
 def list_alert_rules(db: Session = Depends(get_db)) -> AlertRuleListResponse:
     """List configured alert rules."""
     total = db.scalar(select(func.count()).select_from(AlertRule)) or 0
@@ -72,7 +85,12 @@ def list_alert_rules(db: Session = Depends(get_db)) -> AlertRuleListResponse:
     )
 
 
-@router.patch("/alerts/rules/{rule_id}", response_model=AlertRuleRead, status_code=status.HTTP_200_OK)
+@router.patch(
+    "/alerts/rules/{rule_id}",
+    response_model=AlertRuleRead,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_roles("admin"))],
+)
 def update_alert_rule(
     rule_id: uuid.UUID, payload: AlertRuleUpdate, db: Session = Depends(get_db)
 ) -> AlertRule:
@@ -87,7 +105,15 @@ def update_alert_rule(
     return rule
 
 
-@router.post("/alerts/evaluate", response_model=AlertEvaluationSummary, status_code=status.HTTP_200_OK)
+@router.post(
+    "/alerts/evaluate",
+    response_model=AlertEvaluationSummary,
+    status_code=status.HTTP_200_OK,
+    dependencies=[
+        Depends(require_roles("admin", "operator")),
+        Depends(rate_limit("alerts_evaluate", max_requests=10, window_seconds=60)),
+    ],
+)
 def trigger_alert_evaluation(
     db: Session = Depends(get_db),
     telemetry: TelemetryManager = Depends(get_telemetry_manager),
@@ -97,7 +123,12 @@ def trigger_alert_evaluation(
     return AlertEvaluationSummary(**summary)
 
 
-@router.get("/alerts/events", response_model=AlertEventListResponse, status_code=status.HTTP_200_OK)
+@router.get(
+    "/alerts/events",
+    response_model=AlertEventListResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_roles("admin", "operator", "viewer"))],
+)
 def list_alert_events(
     limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
@@ -116,7 +147,12 @@ def list_alert_events(
 # --- Incident Lifecycle & Investigation ---
 
 
-@router.get("/incidents/{incident_id}", response_model=IncidentDetailResponse, status_code=status.HTTP_200_OK)
+@router.get(
+    "/incidents/{incident_id}",
+    response_model=IncidentDetailResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_roles("admin", "operator", "viewer"))],
+)
 def get_incident_detail(
     incident_id: uuid.UUID,
     db: Session = Depends(get_db),
@@ -166,8 +202,9 @@ def transition_incident(
     incident_id: uuid.UUID,
     payload: IncidentUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin", "operator")),
 ) -> Incident:
-    """Transition incident lifecycle state with validation and timeline logging."""
+    """Transition incident lifecycle state with validation and authenticated actor logging."""
     incident = db.get(Incident, incident_id)
     if incident is None:
         raise NotFoundError(f"Incident '{incident_id}' was not found.")
@@ -193,7 +230,6 @@ def transition_incident(
         incident.resolved_at = now
         if payload.resolution_notes:
             incident.resolution_notes = payload.resolution_notes
-        # Resolve any still-firing linked alerts
         open_alerts = list(
             db.scalars(
                 select(AlertEvent).where(
@@ -210,9 +246,9 @@ def transition_incident(
         IncidentEvent(
             incident_id=incident.id,
             event_type="status_changed",
-            actor=payload.actor,
+            actor=current_user.email,
             message=f"Status transitioned from '{prev_status}' to '{payload.status}'.",
-            metadata_json={"from": prev_status, "to": payload.status},
+            metadata_json={"from": prev_status, "to": payload.status, "user_id": str(current_user.id)},
             created_at=now,
         )
     )
@@ -230,8 +266,9 @@ def add_incident_note(
     incident_id: uuid.UUID,
     payload: IncidentNoteCreate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin", "operator")),
 ) -> IncidentEvent:
-    """Append an engineer note to an incident timeline."""
+    """Append an engineer note to an incident timeline using authenticated actor."""
     incident = db.get(Incident, incident_id)
     if incident is None:
         raise NotFoundError(f"Incident '{incident_id}' was not found.")
@@ -239,9 +276,9 @@ def add_incident_note(
     note = IncidentEvent(
         incident_id=incident.id,
         event_type="note",
-        actor=payload.actor,
+        actor=current_user.email,
         message=payload.message,
-        metadata_json={},
+        metadata_json={"user_id": str(current_user.id)},
         created_at=_utc_now(),
     )
     db.add(note)
@@ -254,6 +291,7 @@ def add_incident_note(
     "/incidents/{incident_id}/investigation",
     response_model=IncidentInvestigationResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_roles("admin", "operator", "viewer"))],
 )
 def get_incident_investigation(
     incident_id: uuid.UUID,
@@ -278,7 +316,12 @@ def get_incident_investigation(
 # --- SLOs & Error Budgets ---
 
 
-@router.post("/slos", response_model=SloRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/slos",
+    response_model=SloRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_roles("admin"))],
+)
 def create_slo(payload: SloCreate, db: Session = Depends(get_db)) -> SloDefinition:
     """Create a Service Level Objective definition."""
     if payload.sli_type == "latency" and payload.latency_threshold_ms is None:
@@ -293,7 +336,12 @@ def create_slo(payload: SloCreate, db: Session = Depends(get_db)) -> SloDefiniti
     return slo
 
 
-@router.get("/slos", response_model=SloListResponse, status_code=status.HTTP_200_OK)
+@router.get(
+    "/slos",
+    response_model=SloListResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_roles("admin", "operator", "viewer"))],
+)
 def list_slos(db: Session = Depends(get_db)) -> SloListResponse:
     """List defined SLOs."""
     total = db.scalar(select(func.count()).select_from(SloDefinition)) or 0
@@ -304,7 +352,12 @@ def list_slos(db: Session = Depends(get_db)) -> SloListResponse:
     )
 
 
-@router.get("/slos/{slo_id}/status", response_model=SloStatusResponse, status_code=status.HTTP_200_OK)
+@router.get(
+    "/slos/{slo_id}/status",
+    response_model=SloStatusResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_roles("admin", "operator", "viewer"))],
+)
 def get_slo_status(
     slo_id: uuid.UUID,
     db: Session = Depends(get_db),

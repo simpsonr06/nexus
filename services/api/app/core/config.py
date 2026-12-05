@@ -59,6 +59,27 @@ class Settings(BaseSettings):
         default=30, ge=10, le=3600, alias="ALERT_EVALUATION_INTERVAL_SEC"
     )
 
+    # Authentication & API protection (no hardcoded production secret)
+    nexus_jwt_secret: str | None = Field(default=None, alias="NEXUS_JWT_SECRET")
+    jwt_access_ttl_minutes: int = Field(default=15, ge=1, le=120, alias="JWT_ACCESS_TTL_MINUTES")
+    jwt_refresh_ttl_days: int = Field(default=7, ge=1, le=30, alias="JWT_REFRESH_TTL_DAYS")
+    max_request_bytes: int = Field(default=1_048_576, ge=1024, alias="MAX_REQUEST_BYTES")
+    rate_limit_enabled: bool = Field(default=True, alias="RATE_LIMIT_ENABLED")
+
+    def require_jwt_secret(self) -> str:
+        """Return validated JWT signing secret or fail closed."""
+        secret = self.nexus_jwt_secret
+        if not secret or len(secret) < 32 or secret.startswith("replace-with-"):
+            raise RuntimeError(
+                "NEXUS_JWT_SECRET must be configured with at least 32 random characters."
+            )
+        return secret
+
+    def validate_security_config(self) -> None:
+        """Enforce strict secret configuration in production environments."""
+        if self.nexus_env.lower() == "production":
+            self.require_jwt_secret()
+
     @property
     def cors_origins(self) -> list[str]:
         """Parse comma-separated CORS origins."""

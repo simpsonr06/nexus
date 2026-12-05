@@ -13,6 +13,8 @@ import pytest
 from app.core.config import Settings
 from app.main import create_app
 
+TEST_JWT_SECRET = "test-only-jwt-signing-secret-at-least-32-bytes-long"
+
 
 @pytest.fixture()
 def sqlite_db_url(tmp_path: Path) -> str:
@@ -33,14 +35,37 @@ def migrated_sqlite_url(sqlite_db_url: str) -> str:
 
 
 @pytest.fixture()
-def client(migrated_sqlite_url: str) -> Generator[TestClient, None, None]:
-    """Provide a FastAPI TestClient backed by an isolated migrated SQLite database."""
+def anon_client(migrated_sqlite_url: str) -> Generator[TestClient, None, None]:
+    """Provide an unauthenticated TestClient backed by an isolated migrated SQLite database."""
     settings = Settings(
         NEXUS_ENV="test",
         NEXUS_LOG_LEVEL="WARNING",
         DATABASE_URL=migrated_sqlite_url,
+        NEXUS_JWT_SECRET=TEST_JWT_SECRET,
+        RATE_LIMIT_ENABLED=False,
     )
     app = create_app(settings=settings)
     with TestClient(app) as test_client:
         yield test_client
 
+
+@pytest.fixture()
+def client(anon_client: TestClient) -> TestClient:
+    """Provide an authenticated admin TestClient for functional API tests."""
+    reg = anon_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "admin@nexus.local",
+            "full_name": "NEXUS Admin",
+            "password": "AdminPassword123!",
+        },
+    )
+    assert reg.status_code == 201
+    login = anon_client.post(
+        "/api/v1/auth/login",
+        json={"email": "admin@nexus.local", "password": "AdminPassword123!"},
+    )
+    assert login.status_code == 200
+    token = login.json()["access_token"]
+    anon_client.headers.update({"Authorization": f"Bearer {token}"})
+    return anon_client

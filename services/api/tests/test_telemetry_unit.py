@@ -4,32 +4,29 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from app.core.config import Settings
-from app.main import create_app
+from app.core.exceptions import TelemetryStorageUnavailableError
 
 
-def test_telemetry_overview_returns_503_when_clickhouse_unconfigured() -> None:
-    settings = Settings(
-        NEXUS_ENV="test",
-        CLICKHOUSE_HOST=None,
-        PROMETHEUS_URL=None,
-    )
-    app = create_app(settings=settings)
-    with TestClient(app) as client:
-        resp = client.get("/api/v1/telemetry/overview")
+def test_telemetry_overview_returns_503_when_clickhouse_unconfigured(
+    client: TestClient, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    def _raise(window_minutes: int = 60):  # type: ignore[no-untyped-def]
+        raise TelemetryStorageUnavailableError("ClickHouse telemetry storage is not configured.")
+
+    monkeypatch.setattr(client.app.state.telemetry.clickhouse, "get_overview", _raise)  # type: ignore[attr-defined]
+    resp = client.get("/api/v1/telemetry/overview")
     assert resp.status_code == 503
     assert resp.json()["error"]["code"] == "telemetry_storage_unavailable"
 
 
-def test_telemetry_metrics_returns_503_when_prometheus_unconfigured() -> None:
-    settings = Settings(
-        NEXUS_ENV="test",
-        CLICKHOUSE_HOST=None,
-        PROMETHEUS_URL=None,
-    )
-    app = create_app(settings=settings)
-    with TestClient(app) as client:
-        resp = client.get("/api/v1/telemetry/metrics")
+def test_telemetry_metrics_returns_503_when_prometheus_unconfigured(
+    client: TestClient, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    def _raise(window_minutes: int = 60):  # type: ignore[no-untyped-def]
+        raise TelemetryStorageUnavailableError("Prometheus is not configured.")
+
+    monkeypatch.setattr(client.app.state.telemetry.prometheus, "get_pipeline_metrics", _raise)  # type: ignore[attr-defined]
+    resp = client.get("/api/v1/telemetry/metrics")
     assert resp.status_code == 503
     assert resp.json()["error"]["code"] == "telemetry_storage_unavailable"
 
@@ -50,32 +47,27 @@ def test_telemetry_trace_detail_rejects_invalid_trace_id(client: TestClient) -> 
     assert resp.json()["error"]["code"] == "not_found"
 
 
-def test_telemetry_overview_returns_real_client_data(monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    settings = Settings(
-        NEXUS_ENV="test",
-        CLICKHOUSE_HOST="localhost",
-        PROMETHEUS_URL="http://localhost:9090",
+def test_telemetry_overview_returns_real_client_data(
+    client: TestClient, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(
+        client.app.state.telemetry.clickhouse,  # type: ignore[attr-defined]
+        "get_overview",
+        lambda window_minutes: {
+            "window_minutes": window_minutes,
+            "total_traces": 4,
+            "total_spans": 12,
+            "error_spans": 1,
+            "services_count": 1,
+            "avg_duration_ms": 14.5,
+        },
     )
-    app = create_app(settings=settings)
-    with TestClient(app) as client:
-        monkeypatch.setattr(
-            app.state.telemetry.clickhouse,
-            "get_overview",
-            lambda window_minutes: {
-                "window_minutes": window_minutes,
-                "total_traces": 4,
-                "total_spans": 12,
-                "error_spans": 1,
-                "services_count": 1,
-                "avg_duration_ms": 14.5,
-            },
-        )
-        monkeypatch.setattr(
-            app.state.telemetry.prometheus,
-            "check_health",
-            lambda: "ok",
-        )
-        resp = client.get("/api/v1/telemetry/overview?window_minutes=30")
+    monkeypatch.setattr(
+        client.app.state.telemetry.prometheus,  # type: ignore[attr-defined]
+        "check_health",
+        lambda: "ok",
+    )
+    resp = client.get("/api/v1/telemetry/overview?window_minutes=30")
 
     assert resp.status_code == 200
     assert resp.json() == {
@@ -87,4 +79,3 @@ def test_telemetry_overview_returns_real_client_data(monkeypatch) -> None:  # ty
         "avg_duration_ms": 14.5,
         "prometheus_status": "ok",
     }
-

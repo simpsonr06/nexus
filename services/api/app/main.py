@@ -7,9 +7,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import logging
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from app.api.routes.auth import router as auth_router
 from app.api.routes.health import router as health_router
 from app.api.routes.intelligence import router as intelligence_router
 from app.api.routes.operations import router as operations_router
@@ -18,6 +20,7 @@ from app.api.routes.telemetry import router as telemetry_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.database.session import DatabaseManager
 from app.services.alert_evaluator import evaluate_all_rules
 from app.services.telemetry_client import TelemetryManager
@@ -92,6 +95,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the NEXUS FastAPI application instance."""
     resolved_settings = settings or get_settings()
+    resolved_settings.validate_security_config()
     configure_logging(resolved_settings.nexus_log_level)
 
     app = FastAPI(
@@ -103,6 +107,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
+    app.state.rate_limiter = SlidingWindowRateLimiter()
+
+    @app.middleware("http")
+    async def enforce_size_and_security_headers(request: Request, call_next) -> Response:  # type: ignore[no-untyped-def]
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > resolved_settings.max_request_bytes:
+                    return JSONResponse(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        content={
+                            "error": {
+                                "code": "payload_too_large",
+                                "message": "Request payload exceeds maximum allowed size.",
+                            }
+                        },
+                    )
+            except ValueError:
+                pass
+
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        return response
 
     app.add_middleware(
         CORSMiddleware,
@@ -114,6 +144,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     register_exception_handlers(app)
     app.include_router(health_router)
+    app.include_router(auth_router)
     app.include_router(projects_router)
     app.include_router(telemetry_router)
     app.include_router(operations_router)

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 
 from app.core.config import Settings
+from app.core.security import require_roles
 from app.database.session import DatabaseManager
 from app.schemas.common import ApiInfoResponse, HealthResponse, ReadinessChecks, ReadinessResponse
 
@@ -49,7 +50,12 @@ def get_ready(request: Request, response: Response) -> ReadinessResponse:
     )
 
 
-@router.get("/api/v1", response_model=ApiInfoResponse, status_code=status.HTTP_200_OK)
+@router.get(
+    "/api/v1",
+    response_model=ApiInfoResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_roles("admin", "operator", "viewer"))],
+)
 def get_api_info(request: Request) -> ApiInfoResponse:
     """Return basic API v1 metadata."""
     settings: Settings = request.app.state.settings

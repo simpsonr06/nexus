@@ -328,3 +328,22 @@ export interface SloStatusResponse {
   window_minutes: number;
 }
 
+export type UserRole = "admin" | "operator" | "viewer";
+
+export interface UserRead {
+  id: string;
+  email: string;
+  full_name: string;
+  role: UserRole;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface TokenPairResponse {
+  access_token: string;
+  refresh_token: string;
+  token_type: "bearer";
+  expires_in_seconds: number;
+  user: UserRead;
+}
+

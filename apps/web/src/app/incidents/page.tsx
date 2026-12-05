@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/card";
 import { StatePanel } from "@/components/ui/state-panel";
 import { nexusApi } from "@/lib/api/client";
+import { getStoredSession } from "@/lib/auth/session";
 import type { AlertEvaluationSummary, SloRead } from "@/lib/api/types";
 import { formatTimestamp, shortId } from "@/lib/utils";
 
@@ -64,6 +65,9 @@ function SloRow({ slo }: { slo: SloRead }) {
 
 export default function IncidentsPage() {
   const queryClient = useQueryClient();
+  const role = getStoredSession()?.user.role ?? "viewer";
+  const isAdmin = role === "admin";
+  const canOperate = role === "admin" || role === "operator";
   const [title, setTitle] = useState("");
   const [serviceName, setServiceName] = useState("order-service");
   const [severity, setSeverity] = useState("sev2");
@@ -164,14 +168,16 @@ export default function IncidentsPage() {
             Automated telemetry alerting, SLO error budgets, and root cause investigation
           </p>
         </div>
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={evaluateMutation.isPending}
-          onClick={() => evaluateMutation.mutate()}
-        >
-          {evaluateMutation.isPending ? "Evaluating..." : "Evaluate Rules Now"}
-        </Button>
+        {canOperate && (
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={evaluateMutation.isPending}
+            onClick={() => evaluateMutation.mutate()}
+          >
+            {evaluateMutation.isPending ? "Evaluating..." : "Evaluate Rules Now"}
+          </Button>
+        )}
       </div>
 
       {evalResult && (
@@ -195,56 +201,58 @@ export default function IncidentsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (ruleName.trim() && ruleService.trim()) {
-                  createRuleMutation.mutate();
-                }
-              }}
-              className="grid gap-2 sm:grid-cols-2"
-            >
-              <input
-                aria-label="Rule name"
-                placeholder="Rule name"
-                value={ruleName}
-                onChange={(e) => setRuleName(e.target.value)}
-                required
-                className="h-8 rounded-md border border-borderSubtle bg-background px-2.5 text-xs"
-              />
-              <input
-                aria-label="Rule service"
-                placeholder="Service name"
-                value={ruleService}
-                onChange={(e) => setRuleService(e.target.value)}
-                required
-                className="h-8 rounded-md border border-borderSubtle bg-background px-2.5 text-xs"
-              />
-              <select
-                aria-label="Metric type"
-                value={ruleMetric}
-                onChange={(e) => setRuleMetric(e.target.value)}
-                className="h-8 rounded-md border border-borderSubtle bg-background px-2 text-xs"
+            {isAdmin && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (ruleName.trim() && ruleService.trim()) {
+                    createRuleMutation.mutate();
+                  }
+                }}
+                className="grid gap-2 sm:grid-cols-2"
               >
-                <option value="error_rate">error_rate</option>
-                <option value="avg_latency_ms">avg_latency_ms</option>
-                <option value="p95_latency_ms">p95_latency_ms</option>
-              </select>
-              <div className="flex gap-2">
                 <input
-                  aria-label="Threshold"
-                  type="number"
-                  step="any"
-                  value={ruleThreshold}
-                  onChange={(e) => setRuleThreshold(e.target.value)}
+                  aria-label="Rule name"
+                  placeholder="Rule name"
+                  value={ruleName}
+                  onChange={(e) => setRuleName(e.target.value)}
                   required
-                  className="h-8 flex-1 rounded-md border border-borderSubtle bg-background px-2.5 text-xs"
+                  className="h-8 rounded-md border border-borderSubtle bg-background px-2.5 text-xs"
                 />
-                <Button type="submit" size="sm" variant="primary">
-                  Add Rule
-                </Button>
-              </div>
-            </form>
+                <input
+                  aria-label="Rule service"
+                  placeholder="Service name"
+                  value={ruleService}
+                  onChange={(e) => setRuleService(e.target.value)}
+                  required
+                  className="h-8 rounded-md border border-borderSubtle bg-background px-2.5 text-xs"
+                />
+                <select
+                  aria-label="Metric type"
+                  value={ruleMetric}
+                  onChange={(e) => setRuleMetric(e.target.value)}
+                  className="h-8 rounded-md border border-borderSubtle bg-background px-2 text-xs"
+                >
+                  <option value="error_rate">error_rate</option>
+                  <option value="avg_latency_ms">avg_latency_ms</option>
+                  <option value="p95_latency_ms">p95_latency_ms</option>
+                </select>
+                <div className="flex gap-2">
+                  <input
+                    aria-label="Threshold"
+                    type="number"
+                    step="any"
+                    value={ruleThreshold}
+                    onChange={(e) => setRuleThreshold(e.target.value)}
+                    required
+                    className="h-8 flex-1 rounded-md border border-borderSubtle bg-background px-2.5 text-xs"
+                  />
+                  <Button type="submit" size="sm" variant="primary">
+                    Add Rule
+                  </Button>
+                </div>
+              </form>
+            )}
 
             {(rulesQuery.data?.items.length ?? 0) === 0 ? (
               <p className="text-xs text-mutedForeground">

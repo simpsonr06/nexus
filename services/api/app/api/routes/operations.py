@@ -9,7 +9,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError, TelemetryStorageUnavailableError
+from app.core.security import get_current_user, require_roles
 from app.database.models.deployment import Deployment
+from app.database.models.identity import User
 from app.database.models.incident import Incident, IncidentEvent
 from app.database.session import get_db
 from app.schemas.operations import (
@@ -27,7 +29,12 @@ from app.services.telemetry_client import TelemetryManager, get_telemetry_manage
 router = APIRouter(prefix="/api/v1", tags=["operations"])
 
 
-@router.post("/deployments", response_model=DeploymentRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/deployments",
+    response_model=DeploymentRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_roles("admin", "operator"))],
+)
 def create_deployment(
     payload: DeploymentCreate,
     db: Session = Depends(get_db),
@@ -40,7 +47,12 @@ def create_deployment(
     return deployment
 
 
-@router.get("/deployments", response_model=DeploymentListResponse, status_code=status.HTTP_200_OK)
+@router.get(
+    "/deployments",
+    response_model=DeploymentListResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_roles("admin", "operator", "viewer"))],
+)
 def list_deployments(
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -63,6 +75,7 @@ def list_deployments(
     "/deployments/{deployment_id}/telemetry",
     response_model=DeploymentCorrelationResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_roles("admin", "operator", "viewer"))],
 )
 def get_deployment_telemetry_correlation(
     deployment_id: uuid.UUID,
@@ -104,10 +117,15 @@ def get_deployment_telemetry_correlation(
         )
 
 
-@router.post("/incidents", response_model=IncidentRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/incidents",
+    response_model=IncidentRead,
+    status_code=status.HTTP_201_CREATED,
+)
 def create_incident(
     payload: IncidentCreate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin", "operator")),
 ) -> Incident:
     """Create a tracked reliability incident."""
     incident = Incident(**payload.model_dump())
@@ -117,9 +135,9 @@ def create_incident(
         IncidentEvent(
             incident_id=incident.id,
             event_type="created",
-            actor="manual",
-            message=f"Incident '{incident.title}' logged manually.",
-            metadata_json={"severity": incident.severity},
+            actor=current_user.email,
+            message=f"Incident '{incident.title}' logged by {current_user.email}.",
+            metadata_json={"severity": incident.severity, "user_id": str(current_user.id)},
         )
     )
     db.commit()
@@ -127,7 +145,12 @@ def create_incident(
     return incident
 
 
-@router.get("/incidents", response_model=IncidentListResponse, status_code=status.HTTP_200_OK)
+@router.get(
+    "/incidents",
+    response_model=IncidentListResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_roles("admin", "operator", "viewer"))],
+)
 def list_incidents(
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),

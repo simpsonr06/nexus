@@ -8,6 +8,8 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Query, status
 
 from app.core.exceptions import NotFoundError
+from app.core.rate_limit import rate_limit
+from app.core.security import require_roles
 from app.schemas.telemetry import (
     PipelineMetricsResponse,
     ServiceListResponse,
@@ -20,7 +22,14 @@ from app.schemas.telemetry import (
 )
 from app.services.telemetry_client import TelemetryManager, get_telemetry_manager
 
-router = APIRouter(prefix="/api/v1/telemetry", tags=["telemetry"])
+router = APIRouter(
+    prefix="/api/v1/telemetry",
+    tags=["telemetry"],
+    dependencies=[
+        Depends(require_roles("admin", "operator", "viewer")),
+        Depends(rate_limit("telemetry", max_requests=120, window_seconds=60)),
+    ],
+)
 
 _TRACE_ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 

@@ -72,3 +72,13 @@ def register_exception_handlers(app: FastAPI) -> None:
                 jsonable_encoder(exc.errors()),
             ),
         )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(_request: Request, _exc: Exception) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content=_error_payload(
+                "internal_error",
+                "An unexpected internal error occurred.",
+            ),
+        )

@@ -1,8 +1,11 @@
 import { expect, test } from "@playwright/test";
+import { loginAsAdmin } from "./auth-helper";
 
 test("live alert evaluation triggers incident, evidence investigation, and resolution", async ({
   page,
 }) => {
+  await loginAsAdmin(page);
+
   await page.goto("/incidents");
   await expect(
     page.getByRole("heading", { name: "Incidents & Alerting" }),
@@ -21,7 +24,6 @@ test("live alert evaluation triggers incident, evidence investigation, and resol
     timeout: 25_000,
   });
 
-  // Open the auto-created (or existing active) incident investigation page
   const investigateLink = page
     .getByRole("link", { name: "Investigate" })
     .first();
@@ -35,7 +37,6 @@ test("live alert evaluation triggers incident, evidence investigation, and resol
     timeout: 15_000,
   });
 
-  // Transition lifecycle state if open
   const ackBtn = page.getByRole("button", { name: "Acknowledge" });
   if (await ackBtn.isVisible()) {
     await ackBtn.click();
@@ -51,5 +52,12 @@ test("live alert evaluation triggers incident, evidence investigation, and resol
       timeout: 10_000,
     });
   }
-});
 
+  // Verify Sign Out redirects back to /login
+  await page.getByRole("button", { name: "Sign Out" }).click();
+  await expect(
+    page.locator("form").getByRole("button", { name: "Sign In" }),
+  ).toBeVisible({
+    timeout: 10_000,
+  });
+});

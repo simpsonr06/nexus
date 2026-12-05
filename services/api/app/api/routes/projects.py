@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError
+from app.core.security import require_roles
 from app.database.models.project import Project
 from app.database.session import get_db
 from app.schemas.project import ProjectCreate, ProjectListResponse, ProjectRead
@@ -20,6 +21,7 @@ router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
     "",
     response_model=ProjectRead,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_roles("admin"))],
 )
 def create_project(
     payload: ProjectCreate,
@@ -42,6 +44,7 @@ def create_project(
     "",
     response_model=ProjectListResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_roles("admin", "operator", "viewer"))],
 )
 def list_projects(
     limit: int = Query(default=50, ge=1, le=200),
@@ -70,6 +73,7 @@ def list_projects(
     "/{project_id}",
     response_model=ProjectRead,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_roles("admin", "operator", "viewer"))],
 )
 def get_project(
     project_id: uuid.UUID,

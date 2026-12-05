@@ -21,9 +21,16 @@ import type {
   SloRead,
   SloStatusResponse,
   TelemetryOverviewResponse,
+  TokenPairResponse,
   TraceDetailResponse,
   TraceListResponse,
+  UserRead,
 } from "./types";
+import {
+  clearStoredSession,
+  getStoredSession,
+  setStoredSession,
+} from "@/lib/auth/session";
 
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/+$/, "") ||
@@ -41,11 +48,54 @@ export class NexusApiError extends Error {
   }
 }
 
+let refreshInFlight: Promise<string | null> | null = null;
+
+async function attemptTokenRefresh(): Promise<string | null> {
+  const current = getStoredSession();
+  if (!current?.refreshToken) return null;
+
+  if (!refreshInFlight) {
+    refreshInFlight = (async () => {
+      try {
+        const resp = await fetch(`${API_BASE_URL}/api/v1/auth/refresh`, {
+          method: "POST",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: current.refreshToken }),
+        });
+        if (!resp.ok) {
+          clearStoredSession();
+          return null;
+        }
+        const data = (await resp.json()) as TokenPairResponse;
+        setStoredSession({
+          accessToken: data.access_token,
+          refreshToken: data.refresh_token,
+          user: data.user,
+        });
+        return data.access_token;
+      } catch {
+        clearStoredSession();
+        return null;
+      } finally {
+        refreshInFlight = null;
+      }
+    })();
+  }
+  return refreshInFlight;
+}
+
 async function requestJson<T>(
   path: string,
   options?: RequestInit,
+  allowRefresh = true,
 ): Promise<T> {
   const url = `${API_BASE_URL}${path}`;
+  const session = getStoredSession();
+  const authHeader: Record<string, string> = session?.accessToken
+    ? { Authorization: `Bearer ${session.accessToken}` }
+    : {};
+
   let response: Response;
   try {
     response = await fetch(url, {
@@ -53,6 +103,7 @@ async function requestJson<T>(
       ...options,
       headers: {
         "Content-Type": "application/json",
+        ...authHeader,
         ...options?.headers,
       },
     });
@@ -67,6 +118,17 @@ async function requestJson<T>(
     );
   }
 
+  if (
+    response.status === 401 &&
+    allowRefresh &&
+    !path.startsWith("/api/v1/auth/")
+  ) {
+    const newToken = await attemptTokenRefresh();
+    if (newToken) {
+      return requestJson<T>(path, options, false);
+    }
+  }
+
   if (!response.ok) {
     let code = "api_error";
     let message = `Request failed with status ${response.status}`;
@@ -74,16 +136,45 @@ async function requestJson<T>(
       const body = await response.json();
       if (body?.error?.code) code = String(body.error.code);
       if (body?.error?.message) message = String(body.error.message);
+      else if (body?.detail) message = String(body.detail);
     } catch {
       // ignore non-JSON error body
     }
     throw new NexusApiError(response.status, code, message);
   }
 
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
   return (await response.json()) as T;
 }
 
 export const nexusApi = {
+  register: (payload: { email: string; full_name: string; password: string }) =>
+    requestJson<UserRead>(
+      "/api/v1/auth/register",
+      { method: "POST", body: JSON.stringify(payload) },
+      false,
+    ),
+
+  login: (payload: { email: string; password: string }) =>
+    requestJson<TokenPairResponse>(
+      "/api/v1/auth/login",
+      { method: "POST", body: JSON.stringify(payload) },
+      false,
+    ),
+
+  logout: (refreshToken: string) =>
+    requestJson<void>(
+      "/api/v1/auth/logout",
+      { method: "POST", body: JSON.stringify({ refresh_token: refreshToken }) },
+      false,
+    ),
+
+  getMe: (signal?: AbortSignal) =>
+    requestJson<UserRead>("/api/v1/auth/me", { signal }),
+
   getHealth: (signal?: AbortSignal) =>
     requestJson<HealthResponse>("/health", { signal }),
 

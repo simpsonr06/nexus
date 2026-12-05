@@ -5,18 +5,26 @@ import {
   AlertOctagon,
   GitBranch,
   LayoutDashboard,
+  LogOut,
   Network,
   Rocket,
   Server,
   Settings,
 } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState, type ReactNode } from "react";
 import { nexusApi } from "@/lib/api/client";
+import {
+  clearStoredSession,
+  getStoredSession,
+  subscribeSessionChange,
+  type AuthSession,
+} from "@/lib/auth/session";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 
 const NAV_ITEMS = [
   { href: "/", label: "Overview", icon: LayoutDashboard },
@@ -30,12 +38,58 @@ const NAV_ITEMS = [
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const isLoginRoute = pathname === "/login";
+
+  const [mounted, setMounted] = useState(false);
+  const [session, setSession] = useState<AuthSession | null>(null);
+
+  useEffect(() => {
+    setSession(getStoredSession());
+    setMounted(true);
+    return subscribeSessionChange(() => {
+      setSession(getStoredSession());
+    });
+  }, []);
+
+  useEffect(() => {
+    if (mounted && !isLoginRoute && session === null) {
+      router.replace("/login");
+    }
+  }, [mounted, isLoginRoute, session, router]);
 
   const healthQuery = useQuery({
     queryKey: ["api-health"],
     queryFn: ({ signal }) => nexusApi.getHealth(signal),
     refetchInterval: 30_000,
+    enabled: !isLoginRoute,
   });
+
+  if (isLoginRoute) {
+    return <>{children}</>;
+  }
+
+  if (!mounted || session === null) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-xs text-mutedForeground">
+        Verifying session...
+      </div>
+    );
+  }
+
+  async function handleLogout() {
+    if (session?.refreshToken) {
+      try {
+        await nexusApi.logout(session.refreshToken);
+      } catch {
+        // proceed with local session clear
+      }
+    }
+    clearStoredSession();
+    queryClient.clear();
+    router.replace("/login");
+  }
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
@@ -67,10 +121,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                 key={item.href}
                 href={item.href}
                 className={cn(
-                  "flex items-center gap-2.5 rounded-md px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accentPrimary",
+                  "flex items-center gap-2.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accentPrimary",
                   active
-                    ? "bg-surfaceElevated text-foreground border border-borderStrong"
-                    : "text-mutedForeground hover:bg-surfaceElevated/60 hover:text-foreground border border-transparent",
+                    ? "border-borderStrong bg-surfaceElevated text-foreground"
+                    : "border-transparent text-mutedForeground hover:bg-surfaceElevated/60 hover:text-foreground",
                 )}
               >
                 <Icon className="h-4 w-4 shrink-0" />
@@ -80,7 +134,12 @@ export function AppShell({ children }: { children: ReactNode }) {
           })}
         </nav>
 
-        <div className="border-t border-borderSubtle p-4 text-xs">
+        <div className="space-y-3 border-t border-borderSubtle p-4 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="truncate text-foreground">{session.user.email}</span>
+            <Badge variant="info">{session.user.role}</Badge>
+          </div>
+
           <div className="flex items-center justify-between">
             <span className="text-mutedForeground">API Status</span>
             {healthQuery.isLoading ? (
@@ -91,6 +150,17 @@ export function AppShell({ children }: { children: ReactNode }) {
               <Badge variant="success">Connected</Badge>
             )}
           </div>
+
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="w-full"
+            onClick={handleLogout}
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Sign Out
+          </Button>
         </div>
       </aside>
 
@@ -119,7 +189,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             ))}
           </nav>
           <div className="hidden items-center gap-2 text-xs text-mutedForeground md:flex">
-            <span>Observability & Service Intelligence</span>
+            <span>Observability &amp; Service Intelligence</span>
           </div>
           <div className="hidden items-center gap-2 md:flex">
             <Badge variant="info">v{healthQuery.data?.version ?? "0.1.0"}</Badge>
@@ -131,4 +201,3 @@ export function AppShell({ children }: { children: ReactNode }) {
     </div>
   );
 }
-

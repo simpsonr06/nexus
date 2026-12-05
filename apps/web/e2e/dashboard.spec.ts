@@ -1,9 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { loginAsAdmin } from "./auth-helper";
 
 test("live NEXUS dashboard navigates all sections and inspects real trace", async ({
   page,
 }) => {
-  await page.goto("/");
+  await loginAsAdmin(page);
 
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
   await page.getByLabel("Time window").selectOption("360");
@@ -16,6 +17,7 @@ test("live NEXUS dashboard navigates all sections and inspects real trace", asyn
   // Navigate to Services and verify real discovered services
   await page.getByRole("link", { name: "Services" }).click();
   await expect(page.getByRole("heading", { name: "Services" })).toBeVisible();
+  await page.getByLabel("Services time window").selectOption("360");
   await expect(page.getByText("api-gateway").first()).toBeVisible({
     timeout: 15_000,
   });
@@ -25,6 +27,7 @@ test("live NEXUS dashboard navigates all sections and inspects real trace", asyn
   await expect(
     page.getByRole("heading", { name: "Trace Explorer" }),
   ).toBeVisible();
+  await page.getByLabel("Trace time window").selectOption("360");
   const firstTraceRow = page.locator("tbody tr").first();
   await expect(firstTraceRow).toBeVisible();
   await firstTraceRow.click();
@@ -35,6 +38,7 @@ test("live NEXUS dashboard navigates all sections and inspects real trace", asyn
   await expect(
     page.getByRole("heading", { name: "Service Map" }),
   ).toBeVisible();
+  await page.getByLabel("Service map time window").selectOption("360");
   await expect(page.getByText(/cross-service edges/)).toBeVisible({
     timeout: 15_000,
   });
@@ -45,7 +49,9 @@ test("live NEXUS dashboard navigates all sections and inspects real trace", asyn
   ).toBeVisible();
 
   await page.getByRole("link", { name: "Incidents" }).click();
-  await expect(page.getByRole("heading", { name: "Incidents" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Incidents & Alerting" }),
+  ).toBeVisible();
 
   await page.getByRole("link", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
