@@ -4,6 +4,7 @@ import {
   Activity,
   AlertOctagon,
   GitBranch,
+  HeartPulse,
   LayoutDashboard,
   LogOut,
   Network,
@@ -33,6 +34,7 @@ const NAV_ITEMS = [
   { href: "/service-map", label: "Service Map", icon: Network },
   { href: "/deployments", label: "Deployments", icon: Rocket },
   { href: "/incidents", label: "Incidents", icon: AlertOctagon },
+  { href: "/platform-health", label: "Platform Health", icon: HeartPulse },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 

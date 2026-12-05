@@ -13,6 +13,7 @@ import httpx
 
 from app.core.config import Settings
 from app.core.exceptions import TelemetryStorageUnavailableError
+from app.core.observability import MetricsRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,7 @@ class ClickHouseTelemetryClient:
         password: str | None = None,
         timeout: float = 5.0,
         max_retries: int = 2,
+        metrics: MetricsRegistry | None = None,
     ) -> None:
         self.configured = bool(host)
         self.base_url = f"http://{host}:{port}" if host else None
@@ -109,6 +111,7 @@ class ClickHouseTelemetryClient:
         self.password = password
         self.timeout = timeout
         self.max_retries = max_retries
+        self._metrics = metrics
         self._client: httpx.Client | None = (
             httpx.Client(
                 timeout=httpx.Timeout(connect=2.0, read=timeout, write=5.0, pool=2.0),
@@ -160,6 +163,7 @@ class ClickHouseTelemetryClient:
             for key, value in params.items():
                 query_params[f"param_{key}"] = str(value)
 
+        started = time.monotonic()
         try:
             resp = _request_with_retry(
                 self._client,
@@ -170,22 +174,52 @@ class ClickHouseTelemetryClient:
                 content=sql.encode("utf-8"),
                 headers=self._auth_headers(),
             )
+        except httpx.TimeoutException as exc:
+            if self._metrics is not None:
+                self._metrics.record_clickhouse_query("query", time.monotonic() - started, "timeout")
+            logger.warning(
+                "ClickHouse request timed out: %s",
+                type(exc).__name__,
+                extra={"event": "clickhouse_timeout"},
+            )
+            raise TelemetryStorageUnavailableError("ClickHouse telemetry storage timed out.") from exc
         except httpx.HTTPError as exc:
-            logger.warning("ClickHouse request failed: %s", type(exc).__name__)
+            if self._metrics is not None:
+                self._metrics.record_clickhouse_query(
+                    "query", time.monotonic() - started, "unavailable"
+                )
+            logger.warning(
+                "ClickHouse request failed: %s",
+                type(exc).__name__,
+                extra={"event": "clickhouse_unavailable"},
+            )
             raise TelemetryStorageUnavailableError("ClickHouse telemetry storage is unreachable.") from exc
 
+        elapsed = time.monotonic() - started
         if resp.status_code != 200:
             body = resp.text
             if "UNKNOWN_TABLE" in body or "doesn't exist" in body:
+                if self._metrics is not None:
+                    self._metrics.record_clickhouse_query("query", elapsed, "ok")
                 return []
-            logger.warning("ClickHouse query returned status %s", resp.status_code)
+            if self._metrics is not None:
+                self._metrics.record_clickhouse_query("query", elapsed, "error")
+            logger.warning(
+                "ClickHouse query returned status %s",
+                resp.status_code,
+                extra={"event": "clickhouse_query_error"},
+            )
             raise TelemetryStorageUnavailableError("ClickHouse telemetry query failed.")
 
         try:
             payload = resp.json()
         except ValueError as exc:
-            logger.warning("ClickHouse returned malformed JSON.")
+            if self._metrics is not None:
+                self._metrics.record_clickhouse_query("query", elapsed, "error")
+            logger.warning("ClickHouse returned malformed JSON.", extra={"event": "clickhouse_malformed_json"})
             raise TelemetryStorageUnavailableError("ClickHouse returned malformed telemetry response.") from exc
+        if self._metrics is not None:
+            self._metrics.record_clickhouse_query("query", elapsed, "ok")
         return list(payload.get("data", []))
 
     def get_overview(self, window_minutes: int) -> dict[str, Any]:
@@ -812,16 +846,92 @@ class PrometheusClient:
         return samples
 
 
+    def get_collector_health_and_pipeline(
+        self, collector_health_url: str | None = None
+    ) -> dict[str, Any]:
+        """Probe OTel Collector health endpoint and read real pipeline counters from Prometheus."""
+        collector_status = "unknown"
+        if collector_health_url and self._client is not None:
+            try:
+                resp = self._client.get(collector_health_url.rstrip("/"), timeout=2.0)
+                collector_status = "healthy" if resp.status_code == 200 else "unavailable"
+            except httpx.HTTPError:
+                collector_status = "unavailable"
+        elif collector_health_url:
+            try:
+                resp = httpx.get(collector_health_url.rstrip("/"), timeout=2.0)
+                collector_status = "healthy" if resp.status_code == 200 else "unavailable"
+            except httpx.HTTPError:
+                collector_status = "unavailable"
+
+        accepted_spans: float | None = None
+        exported_spans: float | None = None
+        failed_exports: float | None = None
+        dropped_spans: float | None = None
+        queue_size: float | None = None
+        queue_capacity: float | None = None
+
+        if self.configured and self.base_url and self._client is not None:
+            metric_map = {
+                "accepted_spans": "sum(otelcol_receiver_accepted_spans)",
+                "exported_spans": "sum(otelcol_exporter_sent_spans)",
+                "failed_exports": "sum(otelcol_exporter_send_failed_spans)",
+                "dropped_spans": "sum(otelcol_receiver_refused_spans)",
+                "queue_size": "sum(otelcol_exporter_queue_size)",
+                "queue_capacity": "sum(otelcol_exporter_queue_capacity)",
+            }
+            extracted: dict[str, float | None] = {}
+            for key, promql in metric_map.items():
+                try:
+                    rows = self._instant_query(promql)
+                    extracted[key] = float(rows[0]["value"][1]) if rows else None
+                except TelemetryStorageUnavailableError:
+                    extracted[key] = None
+            accepted_spans = extracted["accepted_spans"]
+            exported_spans = extracted["exported_spans"]
+            failed_exports = extracted["failed_exports"]
+            dropped_spans = extracted["dropped_spans"]
+            queue_size = extracted["queue_size"]
+            queue_capacity = extracted["queue_capacity"]
+
+        ingestion_status = "unknown"
+        if collector_status == "unavailable":
+            ingestion_status = "unavailable"
+        elif collector_status == "healthy":
+            if (failed_exports or 0.0) > 0.0 or (dropped_spans or 0.0) > 0.0:
+                ingestion_status = "degraded"
+            elif queue_capacity and queue_size is not None and queue_size >= 0.8 * queue_capacity:
+                ingestion_status = "degraded"
+            else:
+                ingestion_status = "healthy"
+
+        return {
+            "collector_status": collector_status,
+            "ingestion_status": ingestion_status,
+            "accepted_spans": accepted_spans,
+            "exported_spans": exported_spans,
+            "failed_exports": failed_exports,
+            "dropped_spans": dropped_spans,
+            "queue_size": queue_size,
+            "queue_capacity": queue_capacity,
+        }
+
+
 class TelemetryManager:
     """Encapsulates ClickHouse and Prometheus clients on app.state."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        metrics: MetricsRegistry | None = None,
+    ) -> None:
         self.clickhouse = ClickHouseTelemetryClient(
             host=settings.clickhouse_host,
             port=settings.clickhouse_port,
             database=settings.clickhouse_db,
             user=settings.clickhouse_user,
             password=settings.clickhouse_password,
+            metrics=metrics,
         )
         self.prometheus = PrometheusClient(base_url=settings.prometheus_url)
 

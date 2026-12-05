@@ -13,6 +13,7 @@ import type {
   IncidentListResponse,
   IncidentRead,
   PipelineMetricsResponse,
+  PlatformHealthResponse,
   ProjectListResponse,
   ReadinessResponse,
   ServiceListResponse,
@@ -177,6 +178,9 @@ export const nexusApi = {
 
   getHealth: (signal?: AbortSignal) =>
     requestJson<HealthResponse>("/health", { signal }),
+
+  getPlatformHealth: (signal?: AbortSignal) =>
+    requestJson<PlatformHealthResponse>("/api/v1/platform/health", { signal }),
 
   getReady: async (signal?: AbortSignal): Promise<ReadinessResponse> => {
     const response = await fetch(`${API_BASE_URL}/ready`, { signal });

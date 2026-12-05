@@ -64,6 +64,16 @@ class Settings(BaseSettings):
     sli_min_samples_slo: int = Field(default=20, ge=1, le=100000, alias="SLI_MIN_SAMPLES_SLO")
     sli_rollup_enabled: bool = Field(default=True, alias="SLI_ROLLUP_ENABLED")
 
+    # Platform self-observability (OpenTelemetry & Collector health)
+    otel_enabled: bool = Field(default=False, alias="OTEL_ENABLED")
+    otel_service_name: str = Field(default="nexus-api", alias="OTEL_SERVICE_NAME")
+    otel_exporter_otlp_endpoint: str | None = Field(
+        default=None, alias="OTEL_EXPORTER_OTLP_ENDPOINT"
+    )
+    otel_collector_health_url: str | None = Field(
+        default="http://127.0.0.1:13133", alias="OTEL_COLLECTOR_HEALTH_URL"
+    )
+
     # Authentication & API protection (no hardcoded production secret)
     nexus_jwt_secret: str | None = Field(default=None, alias="NEXUS_JWT_SECRET")
     jwt_access_ttl_minutes: int = Field(default=15, ge=1, le=120, alias="JWT_ACCESS_TTL_MINUTES")

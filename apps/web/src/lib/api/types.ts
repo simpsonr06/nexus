@@ -347,3 +347,57 @@ export interface TokenPairResponse {
   user: UserRead;
 }
 
+export type PlatformStatus = "healthy" | "degraded" | "unavailable" | "unknown";
+
+export interface PostgresPoolHealth {
+  status: PlatformStatus;
+  pool_size: number;
+  checked_out: number;
+  overflow: number;
+}
+
+export interface BackgroundTaskHealth {
+  name: string;
+  state: "running" | "degraded" | "stopped";
+  last_started_at: string | null;
+  last_success_at: string | null;
+  last_failure_at: string | null;
+  last_error_type: string | null;
+  consecutive_failures: number;
+  last_duration_ms: number | null;
+  lag_seconds: number | null;
+}
+
+export interface ApiSelfMetrics {
+  total_requests: number;
+  error_requests: number;
+  error_rate: number;
+  avg_latency_ms: number;
+}
+
+export interface TelemetryPipelineHealth {
+  collector_status: PlatformStatus;
+  ingestion_status: PlatformStatus;
+  accepted_spans: number | null;
+  exported_spans: number | null;
+  failed_exports: number | null;
+  dropped_spans: number | null;
+  queue_size: number | null;
+  queue_capacity: number | null;
+}
+
+export interface PlatformHealthResponse {
+  overall_status: PlatformStatus;
+  api_status: PlatformStatus;
+  api_version: string;
+  environment: string;
+  otel_enabled: boolean;
+  postgres: PostgresPoolHealth;
+  clickhouse_status: PlatformStatus;
+  prometheus_status: PlatformStatus;
+  otel_collector_status: PlatformStatus;
+  background_tasks: Record<string, BackgroundTaskHealth>;
+  api_metrics: ApiSelfMetrics;
+  telemetry_pipeline: TelemetryPipelineHealth;
+}
+
