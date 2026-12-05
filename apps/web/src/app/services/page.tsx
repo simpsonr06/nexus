@@ -178,6 +178,7 @@ export default function ServicesPage() {
                   <thead>
                     <tr className="border-b border-borderSubtle text-mutedForeground">
                       <th className="py-2 pr-4 font-medium">Service</th>
+                      <th className="py-2 pr-4 font-medium">Source</th>
                       <th className="py-2 pr-4 font-medium">Traces</th>
                       <th className="py-2 pr-4 font-medium">Spans</th>
                       <th className="py-2 pr-4 font-medium">Errors</th>
@@ -194,6 +195,15 @@ export default function ServicesPage() {
                       >
                         <td className="py-2.5 pr-4 font-medium">
                           {svc.service_name}
+                        </td>
+                        <td className="py-2.5 pr-4">
+                          <Badge variant="default">
+                            {svc.telemetry_source === "sample_app"
+                              ? "Sample App"
+                              : svc.telemetry_source === "nexus_platform"
+                                ? "Platform"
+                                : "External"}
+                          </Badge>
                         </td>
                         <td className="py-2.5 pr-4 tabular-nums">
                           {svc.trace_count}
@@ -226,3 +236,4 @@ export default function ServicesPage() {
     </div>
   );
 }
+

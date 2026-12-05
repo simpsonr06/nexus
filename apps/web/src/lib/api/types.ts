@@ -1,0 +1,176 @@
+export interface HealthResponse {
+  status: "ok";
+  service: string;
+  version: string;
+}
+
+export interface ReadinessResponse {
+  status: "ready" | "not_ready";
+  checks: {
+    database: "ok" | "unavailable" | "not_configured";
+  };
+}
+
+export interface ApiInfoResponse {
+  name: string;
+  version: string;
+  environment: string;
+  docs_url: string;
+}
+
+export interface ProjectRead {
+  id: string;
+  organisation_id: string | null;
+  name: string;
+  description: string | null;
+  environment: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectListResponse {
+  items: ProjectRead[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface TelemetryOverviewResponse {
+  window_minutes: number;
+  total_traces: number;
+  total_spans: number;
+  error_spans: number;
+  services_count: number;
+  avg_duration_ms: number;
+  prometheus_status: "ok" | "unavailable" | "not_configured";
+}
+
+export type TelemetrySource =
+  | "sample_app"
+  | "nexus_platform"
+  | "external_service";
+
+export interface ServiceSummary {
+  service_name: string;
+  telemetry_source: TelemetrySource;
+  trace_count: number;
+  span_count: number;
+  error_count: number;
+  avg_duration_ms: number;
+}
+
+export interface ServiceListResponse {
+  window_minutes: number;
+  items: ServiceSummary[];
+}
+
+export interface TraceSummary {
+  trace_id: string;
+  service_name: string;
+  telemetry_source: TelemetrySource;
+  root_span_name: string;
+  start_time: string;
+  duration_ms: number;
+  span_count: number;
+  error_count: number;
+  status: "OK" | "ERROR";
+}
+
+export interface TraceListResponse {
+  window_minutes: number;
+  items: TraceSummary[];
+  limit: number;
+  offset: number;
+}
+
+export interface SpanDetail {
+  trace_id: string;
+  span_id: string;
+  parent_span_id: string;
+  service_name: string;
+  span_name: string;
+  span_kind: string;
+  start_time: string;
+  duration_ms: number;
+  status_code: string;
+  status_message: string;
+  span_attributes: Record<string, string>;
+  resource_attributes: Record<string, string>;
+}
+
+export interface TraceDetailResponse {
+  trace_id: string;
+  span_count: number;
+  services: string[];
+  spans: SpanDetail[];
+}
+
+export interface MetricSample {
+  metric_name: string;
+  labels: Record<string, string>;
+  value: number;
+}
+
+export interface PipelineMetricsResponse {
+  prometheus_url: string;
+  targets_up: number;
+  targets_total: number;
+  collector_metrics: MetricSample[];
+  application_metrics: MetricSample[];
+}
+
+export interface ServiceMapNode {
+  service_name: string;
+  span_count: number;
+  error_count: number;
+  avg_duration_ms: number;
+}
+
+export interface ServiceMapEdge {
+  source: string;
+  target: string;
+  call_count: number;
+  error_count: number;
+  avg_duration_ms: number;
+}
+
+export interface ServiceMapResponse {
+  window_minutes: number;
+  nodes: ServiceMapNode[];
+  edges: ServiceMapEdge[];
+}
+
+export interface DeploymentRead {
+  id: string;
+  service_name: string;
+  environment: string;
+  version: string;
+  commit_sha: string | null;
+  repository: string | null;
+  status: string;
+  notes: string | null;
+  deployed_at: string;
+}
+
+export interface DeploymentListResponse {
+  items: DeploymentRead[];
+  total: number;
+}
+
+export interface IncidentRead {
+  id: string;
+  title: string;
+  service_name: string;
+  severity: string;
+  status: string;
+  summary: string | null;
+  related_trace_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IncidentListResponse {
+  items: IncidentRead[];
+  total: number;
+}
+

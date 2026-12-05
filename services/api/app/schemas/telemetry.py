@@ -20,10 +20,14 @@ class TelemetryOverviewResponse(BaseModel):
     prometheus_status: Literal["ok", "unavailable", "not_configured"]
 
 
+TelemetrySource = Literal["sample_app", "nexus_platform", "external_service"]
+
+
 class ServiceSummary(BaseModel):
     """Per-service telemetry rollup."""
 
     service_name: str
+    telemetry_source: TelemetrySource = "external_service"
     trace_count: int
     span_count: int
     error_count: int
@@ -42,6 +46,7 @@ class TraceSummary(BaseModel):
 
     trace_id: str
     service_name: str
+    telemetry_source: TelemetrySource = "external_service"
     root_span_name: str
     start_time: datetime
     duration_ms: float

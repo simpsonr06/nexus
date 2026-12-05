@@ -212,53 +212,73 @@ function TraceExplorerContent() {
             />
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full min-w-[740px] text-left text-xs">
                 <thead>
                   <tr className="border-b border-borderSubtle text-mutedForeground">
-                    <th className="py-2 pr-4 font-medium">Trace ID</th>
-                    <th className="py-2 pr-4 font-medium">Service</th>
-                    <th className="py-2 pr-4 font-medium">Root Span</th>
-                    <th className="py-2 pr-4 font-medium">Spans</th>
-                    <th className="py-2 pr-4 font-medium">Duration</th>
-                    <th className="py-2 pr-4 font-medium">Status</th>
-                    <th className="py-2 font-medium">Started</th>
+                    <th className="py-2.5 pr-4 font-medium">Trace ID</th>
+                    <th className="py-2.5 pr-4 font-medium">Service</th>
+                    <th className="py-2.5 pr-4 font-medium">Source</th>
+                    <th className="py-2.5 pr-4 font-medium">Root Span</th>
+                    <th className="py-2.5 pr-4 text-right font-medium">Spans</th>
+                    <th className="py-2.5 pr-4 text-right font-medium">Duration</th>
+                    <th className="py-2.5 pr-4 font-medium">Status</th>
+                    <th className="py-2.5 font-medium">Started</th>
                   </tr>
                 </thead>
                 <tbody>
                   {tracesQuery.data?.items.map((t) => (
                     <tr
                       key={t.trace_id}
+                      tabIndex={0}
                       onClick={() => {
                         setSelectedTraceId(t.trace_id);
                         setTraceSearch(t.trace_id);
                       }}
-                      className={`cursor-pointer border-b border-borderSubtle/60 hover:bg-surfaceElevated/50 ${
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedTraceId(t.trace_id);
+                          setTraceSearch(t.trace_id);
+                        }
+                      }}
+                      className={`cursor-pointer border-b border-borderSubtle/60 transition-colors hover:bg-surfaceElevated/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accentPrimary ${
                         selectedTraceId === t.trace_id
                           ? "bg-surfaceElevated/70"
                           : ""
                       }`}
                     >
-                      <td className="py-2.5 pr-4 font-mono text-sky-400">
+                      <td className="whitespace-nowrap py-3 pr-4 font-mono text-sky-400">
                         {shortId(t.trace_id, 16)}
                       </td>
-                      <td className="py-2.5 pr-4">{t.service_name}</td>
-                      <td className="py-2.5 pr-4 font-mono text-mutedForeground">
+                      <td className="whitespace-nowrap py-3 pr-4 font-medium">
+                        {t.service_name}
+                      </td>
+                      <td className="whitespace-nowrap py-3 pr-4">
+                        <Badge variant="default">
+                          {t.telemetry_source === "sample_app"
+                            ? "Sample App"
+                            : t.telemetry_source === "nexus_platform"
+                              ? "Platform"
+                              : "External"}
+                        </Badge>
+                      </td>
+                      <td className="max-w-[220px] truncate py-3 pr-4 font-mono text-mutedForeground">
                         {t.root_span_name}
                       </td>
-                      <td className="py-2.5 pr-4 tabular-nums">
+                      <td className="whitespace-nowrap py-3 pr-4 text-right tabular-nums">
                         {t.span_count}
                       </td>
-                      <td className="py-2.5 pr-4 tabular-nums">
+                      <td className="whitespace-nowrap py-3 pr-4 text-right tabular-nums">
                         {formatDurationMs(t.duration_ms)}
                       </td>
-                      <td className="py-2.5 pr-4">
+                      <td className="whitespace-nowrap py-3 pr-4">
                         <Badge
                           variant={t.status === "ERROR" ? "danger" : "success"}
                         >
                           {t.status}
                         </Badge>
                       </td>
-                      <td className="py-2.5 text-mutedForeground">
+                      <td className="whitespace-nowrap py-3 text-mutedForeground">
                         {formatTimestamp(t.start_time)}
                       </td>
                     </tr>
@@ -288,3 +308,4 @@ export default function TracesPage() {
     </Suspense>
   );
 }
+

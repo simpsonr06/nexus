@@ -6,7 +6,10 @@ test("live NEXUS dashboard navigates all sections and inspects real trace", asyn
   await page.goto("/");
 
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
-  await expect(page.getByText("Total Traces")).toBeVisible();
+  await expect(page.getByText("Total Traces")).toBeVisible({ timeout: 15_000 });
+  await expect(
+    page.getByRole("img", { name: "Request activity bar chart" }),
+  ).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText("Recent Traces")).toBeVisible();
 
   // Navigate to Services and verify real discovered service

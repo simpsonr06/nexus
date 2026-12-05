@@ -17,6 +17,15 @@ logger = logging.getLogger(__name__)
 _TRACE_ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 
 
+def classify_telemetry_source(service_name: str) -> str:
+    """Classify telemetry source strictly from observed service identity."""
+    if service_name == "nexus-demo-store":
+        return "sample_app"
+    if service_name in {"nexus-api", "otelcol-contrib"}:
+        return "nexus_platform"
+    return "external_service"
+
+
 class ClickHouseTelemetryClient:
     """Parameterized HTTP client for ClickHouse otel_traces queries."""
 
@@ -141,6 +150,7 @@ class ClickHouseTelemetryClient:
         return [
             {
                 "service_name": row["service_name"],
+                "telemetry_source": classify_telemetry_source(str(row["service_name"])),
                 "trace_count": int(row["trace_count"]),
                 "span_count": int(row["span_count"]),
                 "error_count": int(row["error_count"]),
@@ -196,6 +206,7 @@ class ClickHouseTelemetryClient:
             {
                 "trace_id": row["trace_id"],
                 "service_name": row["service_name"],
+                "telemetry_source": classify_telemetry_source(str(row["service_name"])),
                 "root_span_name": row["root_span_name"],
                 "start_time": row["start_time"],
                 "duration_ms": float(row["duration_ms"]),
@@ -341,7 +352,7 @@ class PrometheusClient:
         payload = resp.json()
         return list(payload.get("data", {}).get("result", []))
 
-    def get_pipeline_metrics(self) -> dict[str, Any]:
+    def get_pipeline_metrics(self, window_minutes: int = 60) -> dict[str, Any]:
         """Return real collector pipeline and application metrics from Prometheus."""
         if not self.configured or not self.base_url:
             raise TelemetryStorageUnavailableError("Prometheus is not configured.")
@@ -357,14 +368,20 @@ class PrometheusClient:
         targets_up = sum(1 for t in active_targets if t.get("health") == "up")
 
         collector_queries = [
-            "otelcol_receiver_accepted_spans_total",
-            "otelcol_exporter_sent_spans_total",
-            "otelcol_exporter_send_failed_spans_total",
-            "otelcol_exporter_queue_size",
+            ("otelcol_receiver_accepted_spans", "otelcol_receiver_accepted_spans"),
+            ("otelcol_exporter_sent_spans", "otelcol_exporter_sent_spans"),
+            ("otelcol_exporter_send_failed_spans", "otelcol_exporter_send_failed_spans"),
+            ("otelcol_exporter_queue_size", "otelcol_exporter_queue_size"),
         ]
         app_queries = [
-            "nexus_demo_http_requests_total",
-            "nexus_demo_http_request_duration_ms_count",
+            (
+                "nexus_demo_http_requests_total",
+                f"last_over_time(nexus_demo_http_requests_total[{window_minutes}m])",
+            ),
+            (
+                "nexus_demo_http_request_duration_ms_milliseconds_count",
+                f"last_over_time(nexus_demo_http_request_duration_ms_milliseconds_count[{window_minutes}m])",
+            ),
         ]
 
         collector_metrics = self._collect_samples(collector_queries)
@@ -378,10 +395,10 @@ class PrometheusClient:
             "application_metrics": application_metrics,
         }
 
-    def _collect_samples(self, queries: list[str]) -> list[dict[str, Any]]:
+    def _collect_samples(self, queries: list[tuple[str, str]]) -> list[dict[str, Any]]:
         samples: list[dict[str, Any]] = []
-        for metric_name in queries:
-            for item in self._instant_query(metric_name):
+        for metric_name, promql in queries:
+            for item in self._instant_query(promql):
                 metric_labels = dict(item.get("metric", {}))
                 name = metric_labels.pop("__name__", metric_name)
                 raw_val = item.get("value", [0, "0"])[1]

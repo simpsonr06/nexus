@@ -114,10 +114,11 @@ def get_trace_detail(
     status_code=status.HTTP_200_OK,
 )
 def get_pipeline_metrics(
+    window_minutes: int = Query(default=60, ge=1, le=10080),
     telemetry: TelemetryManager = Depends(get_telemetry_manager),
 ) -> PipelineMetricsResponse:
     """Retrieve real collector and application metrics from Prometheus."""
-    data = telemetry.prometheus.get_pipeline_metrics()
+    data = telemetry.prometheus.get_pipeline_metrics(window_minutes=window_minutes)
     return PipelineMetricsResponse(**data)
 
 
