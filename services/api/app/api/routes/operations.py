@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
+import uuid
+
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.exceptions import NotFoundError, TelemetryStorageUnavailableError
 from app.database.models.deployment import Deployment
 from app.database.models.incident import Incident
 from app.database.session import get_db
 from app.schemas.operations import (
+    DeploymentCorrelationResponse,
     DeploymentCreate,
     DeploymentListResponse,
     DeploymentRead,
+    DeploymentWindowStats,
     IncidentCreate,
     IncidentListResponse,
     IncidentRead,
 )
+from app.services.telemetry_client import TelemetryManager, get_telemetry_manager
 
 router = APIRouter(prefix="/api/v1", tags=["operations"])
 
@@ -53,6 +59,51 @@ def list_deployments(
     )
 
 
+@router.get(
+    "/deployments/{deployment_id}/telemetry",
+    response_model=DeploymentCorrelationResponse,
+    status_code=status.HTTP_200_OK,
+)
+def get_deployment_telemetry_correlation(
+    deployment_id: uuid.UUID,
+    window_minutes: int = Query(default=30, ge=5, le=1440),
+    db: Session = Depends(get_db),
+    telemetry: TelemetryManager = Depends(get_telemetry_manager),
+) -> DeploymentCorrelationResponse:
+    """Associate a deployment timestamp with before/after ClickHouse telemetry."""
+    deployment = db.get(Deployment, deployment_id)
+    if deployment is None:
+        raise NotFoundError(f"Deployment '{deployment_id}' was not found.")
+
+    note = (
+        "Temporal correlation compares spans before and after deployed_at; "
+        "it does not establish causation."
+    )
+    try:
+        window = telemetry.clickhouse.get_deployment_window(
+            service_name=deployment.service_name,
+            deployed_at_iso=deployment.deployed_at.isoformat(),
+            window_minutes=window_minutes,
+        )
+        return DeploymentCorrelationResponse(
+            deployment=DeploymentRead.model_validate(deployment),
+            window_minutes=window_minutes,
+            telemetry_status="ok",
+            before=DeploymentWindowStats(**window["before"]),
+            after=DeploymentWindowStats(**window["after"]),
+            correlation_note=note,
+        )
+    except TelemetryStorageUnavailableError:
+        return DeploymentCorrelationResponse(
+            deployment=DeploymentRead.model_validate(deployment),
+            window_minutes=window_minutes,
+            telemetry_status="unavailable",
+            before=None,
+            after=None,
+            correlation_note=note,
+        )
+
+
 @router.post("/incidents", response_model=IncidentRead, status_code=status.HTTP_201_CREATED)
 def create_incident(
     payload: IncidentCreate,
@@ -83,3 +134,4 @@ def list_incidents(
         items=[IncidentRead.model_validate(item) for item in items],
         total=total,
     )
+

@@ -121,9 +121,11 @@ export interface PipelineMetricsResponse {
 
 export interface ServiceMapNode {
   service_name: string;
+  telemetry_source: TelemetrySource;
   span_count: number;
   error_count: number;
   avg_duration_ms: number;
+  last_seen: string | null;
 }
 
 export interface ServiceMapEdge {
@@ -131,7 +133,9 @@ export interface ServiceMapEdge {
   target: string;
   call_count: number;
   error_count: number;
+  error_ratio: number;
   avg_duration_ms: number;
+  last_seen: string | null;
 }
 
 export interface ServiceMapResponse {
@@ -155,6 +159,21 @@ export interface DeploymentRead {
 export interface DeploymentListResponse {
   items: DeploymentRead[];
   total: number;
+}
+
+export interface DeploymentWindowStats {
+  span_count: number;
+  error_count: number;
+  avg_duration_ms: number;
+}
+
+export interface DeploymentCorrelationResponse {
+  deployment: DeploymentRead;
+  window_minutes: number;
+  telemetry_status: "ok" | "unavailable";
+  before: DeploymentWindowStats | null;
+  after: DeploymentWindowStats | null;
+  correlation_note: string;
 }
 
 export interface IncidentRead {

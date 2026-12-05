@@ -6,16 +6,19 @@ test("live NEXUS dashboard navigates all sections and inspects real trace", asyn
   await page.goto("/");
 
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  await page.getByLabel("Time window").selectOption("360");
   await expect(page.getByText("Total Traces")).toBeVisible({ timeout: 15_000 });
   await expect(
     page.getByRole("img", { name: "Request activity bar chart" }),
   ).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText("Recent Traces")).toBeVisible();
 
-  // Navigate to Services and verify real discovered service
+  // Navigate to Services and verify real discovered services
   await page.getByRole("link", { name: "Services" }).click();
   await expect(page.getByRole("heading", { name: "Services" })).toBeVisible();
-  await expect(page.getByText("nexus-demo-store").first()).toBeVisible();
+  await expect(page.getByText("api-gateway").first()).toBeVisible({
+    timeout: 15_000,
+  });
 
   // Navigate to Trace Explorer and open a real trace waterfall
   await page.getByRole("link", { name: "Trace Explorer" }).click();
@@ -32,6 +35,9 @@ test("live NEXUS dashboard navigates all sections and inspects real trace", asyn
   await expect(
     page.getByRole("heading", { name: "Service Map" }),
   ).toBeVisible();
+  await expect(page.getByText(/cross-service edges/)).toBeVisible({
+    timeout: 15_000,
+  });
 
   await page.getByRole("link", { name: "Deployments" }).click();
   await expect(

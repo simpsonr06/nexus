@@ -30,3 +30,4 @@ The NEXUS web interface (`apps/web/`) is a **Next.js App Router** application wr
 - Centralized client in [client.ts](../../apps/web/src/lib/api/client.ts) using `NEXT_PUBLIC_API_BASE_URL` (default `http://127.0.0.1:8000`).
 - FastAPI error envelopes are parsed into `NexusApiError` and surfaced through [state-panel.tsx](../../apps/web/src/components/ui/state-panel.tsx) (`loading`, `empty`, `error`, `unavailable` states).
 - No telemetry statistics, service edges, or incidents are fabricated when backend storage is unavailable or empty.
+

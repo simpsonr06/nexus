@@ -216,3 +216,4 @@ export function TraceWaterfall({ trace }: { trace: TraceDetailResponse }) {
     </div>
   );
 }
+

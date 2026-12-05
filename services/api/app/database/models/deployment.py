@@ -29,3 +29,4 @@ class Deployment(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="succeeded")
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     deployed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utc_now)
+

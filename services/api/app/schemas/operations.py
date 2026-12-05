@@ -44,6 +44,25 @@ class DeploymentListResponse(BaseModel):
     total: int
 
 
+class DeploymentWindowStats(BaseModel):
+    """Telemetry rollup for a deployment comparison window."""
+
+    span_count: int
+    error_count: int
+    avg_duration_ms: float
+
+
+class DeploymentCorrelationResponse(BaseModel):
+    """Temporal correlation between a deployment and ClickHouse telemetry."""
+
+    deployment: DeploymentRead
+    window_minutes: int
+    telemetry_status: Literal["ok", "unavailable"]
+    before: DeploymentWindowStats | None = None
+    after: DeploymentWindowStats | None = None
+    correlation_note: str
+
+
 class IncidentCreate(BaseModel):
     """Payload to create an incident record."""
 
@@ -76,3 +95,4 @@ class IncidentListResponse(BaseModel):
 
     items: list[IncidentRead]
     total: int
+

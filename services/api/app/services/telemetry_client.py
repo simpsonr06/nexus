@@ -272,14 +272,29 @@ class ClickHouseTelemetryClient:
 
     def get_service_map(self, window_minutes: int) -> dict[str, Any]:
         """Derive service nodes and directed parent-child edges from otel_traces."""
-        nodes = self.list_services(window_minutes=window_minutes, limit=50)
+        node_sql = """
+            SELECT
+                ServiceName AS service_name,
+                count() AS span_count,
+                countIf(StatusCode IN ('STATUS_CODE_ERROR', 'Error')) AS error_count,
+                round(ifNull(avg(Duration) / 1000000.0, 0), 3) AS avg_duration_ms,
+                max(Timestamp) AS last_seen
+            FROM otel_traces
+            WHERE Timestamp >= now() - INTERVAL {window_minutes:UInt32} MINUTE
+            GROUP BY ServiceName
+            ORDER BY span_count DESC
+            LIMIT 50
+        """
+        node_rows = self._query(node_sql, {"window_minutes": window_minutes})
+
         edge_sql = """
             SELECT
                 p.ServiceName AS source,
                 c.ServiceName AS target,
                 count() AS call_count,
                 countIf(c.StatusCode IN ('STATUS_CODE_ERROR', 'Error')) AS error_count,
-                round(ifNull(avg(c.Duration) / 1000000.0, 0), 3) AS avg_duration_ms
+                round(ifNull(avg(c.Duration) / 1000000.0, 0), 3) AS avg_duration_ms,
+                max(c.Timestamp) AS last_seen
             FROM otel_traces AS c
             INNER JOIN otel_traces AS p
                 ON c.TraceId = p.TraceId AND c.ParentSpanId = p.SpanId
@@ -291,28 +306,77 @@ class ClickHouseTelemetryClient:
             LIMIT 100
         """
         edge_rows = self._query(edge_sql, {"window_minutes": window_minutes})
-        edges = [
-            {
-                "source": row["source"],
-                "target": row["target"],
-                "call_count": int(row["call_count"]),
-                "error_count": int(row["error_count"]),
-                "avg_duration_ms": float(row["avg_duration_ms"]),
-            }
-            for row in edge_rows
-        ]
+        edges = []
+        for row in edge_rows:
+            calls = int(row["call_count"])
+            errs = int(row["error_count"])
+            edges.append(
+                {
+                    "source": row["source"],
+                    "target": row["target"],
+                    "call_count": calls,
+                    "error_count": errs,
+                    "error_ratio": round(errs / calls, 4) if calls > 0 else 0.0,
+                    "avg_duration_ms": float(row["avg_duration_ms"]),
+                    "last_seen": row.get("last_seen"),
+                }
+            )
         return {
             "window_minutes": window_minutes,
             "nodes": [
                 {
                     "service_name": n["service_name"],
-                    "span_count": n["span_count"],
-                    "error_count": n["error_count"],
-                    "avg_duration_ms": n["avg_duration_ms"],
+                    "telemetry_source": classify_telemetry_source(str(n["service_name"])),
+                    "span_count": int(n["span_count"]),
+                    "error_count": int(n["error_count"]),
+                    "avg_duration_ms": float(n["avg_duration_ms"]),
+                    "last_seen": n.get("last_seen"),
                 }
-                for n in nodes
+                for n in node_rows
             ],
             "edges": edges,
+        }
+
+    def get_deployment_window(
+        self,
+        service_name: str,
+        deployed_at_iso: str,
+        window_minutes: int,
+    ) -> dict[str, Any]:
+        """Compare telemetry counts before and after a deployment timestamp."""
+        sql = """
+            SELECT
+                countIf(Timestamp >= parseDateTime64BestEffort({deployed_at:String}) - INTERVAL {window_minutes:UInt32} MINUTE AND Timestamp < parseDateTime64BestEffort({deployed_at:String})) AS before_spans,
+                countIf(Timestamp >= parseDateTime64BestEffort({deployed_at:String}) - INTERVAL {window_minutes:UInt32} MINUTE AND Timestamp < parseDateTime64BestEffort({deployed_at:String}) AND StatusCode IN ('STATUS_CODE_ERROR', 'Error')) AS before_errors,
+                round(ifNull(avgIf(Duration, Timestamp >= parseDateTime64BestEffort({deployed_at:String}) - INTERVAL {window_minutes:UInt32} MINUTE AND Timestamp < parseDateTime64BestEffort({deployed_at:String})) / 1000000.0, 0), 3) AS before_avg_ms,
+                countIf(Timestamp >= parseDateTime64BestEffort({deployed_at:String}) AND Timestamp <= parseDateTime64BestEffort({deployed_at:String}) + INTERVAL {window_minutes:UInt32} MINUTE) AS after_spans,
+                countIf(Timestamp >= parseDateTime64BestEffort({deployed_at:String}) AND Timestamp <= parseDateTime64BestEffort({deployed_at:String}) + INTERVAL {window_minutes:UInt32} MINUTE AND StatusCode IN ('STATUS_CODE_ERROR', 'Error')) AS after_errors,
+                round(ifNull(avgIf(Duration, Timestamp >= parseDateTime64BestEffort({deployed_at:String}) AND Timestamp <= parseDateTime64BestEffort({deployed_at:String}) + INTERVAL {window_minutes:UInt32} MINUTE) / 1000000.0, 0), 3) AS after_avg_ms
+            FROM otel_traces
+            WHERE ServiceName = {service_name:String}
+              AND Timestamp >= parseDateTime64BestEffort({deployed_at:String}) - INTERVAL {window_minutes:UInt32} MINUTE
+              AND Timestamp <= parseDateTime64BestEffort({deployed_at:String}) + INTERVAL {window_minutes:UInt32} MINUTE
+        """
+        rows = self._query(
+            sql,
+            {
+                "service_name": service_name,
+                "deployed_at": deployed_at_iso,
+                "window_minutes": window_minutes,
+            },
+        )
+        row = rows[0] if rows else {}
+        return {
+            "before": {
+                "span_count": int(row.get("before_spans") or 0),
+                "error_count": int(row.get("before_errors") or 0),
+                "avg_duration_ms": float(row.get("before_avg_ms") or 0.0),
+            },
+            "after": {
+                "span_count": int(row.get("after_spans") or 0),
+                "error_count": int(row.get("after_errors") or 0),
+                "avg_duration_ms": float(row.get("after_avg_ms") or 0.0),
+            },
         }
 
 

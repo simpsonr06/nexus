@@ -1,5 +1,6 @@
 import type {
   ApiInfoResponse,
+  DeploymentCorrelationResponse,
   DeploymentListResponse,
   DeploymentRead,
   HealthResponse,
@@ -143,6 +144,16 @@ export const nexusApi = {
     requestJson<DeploymentListResponse>("/api/v1/deployments?limit=25", {
       signal,
     }),
+
+  getDeploymentTelemetry: (
+    deploymentId: string,
+    windowMinutes = 30,
+    signal?: AbortSignal,
+  ) =>
+    requestJson<DeploymentCorrelationResponse>(
+      `/api/v1/deployments/${encodeURIComponent(deploymentId)}/telemetry?window_minutes=${windowMinutes}`,
+      { signal },
+    ),
 
   createDeployment: (payload: {
     service_name: string;

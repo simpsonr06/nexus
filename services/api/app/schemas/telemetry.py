@@ -112,9 +112,11 @@ class ServiceMapNode(BaseModel):
     """Service node in the dependency graph."""
 
     service_name: str
+    telemetry_source: TelemetrySource = "external_service"
     span_count: int
     error_count: int
     avg_duration_ms: float
+    last_seen: datetime | None = None
 
 
 class ServiceMapEdge(BaseModel):
@@ -124,7 +126,9 @@ class ServiceMapEdge(BaseModel):
     target: str
     call_count: int
     error_count: int
+    error_ratio: float
     avg_duration_ms: float
+    last_seen: datetime | None = None
 
 
 class ServiceMapResponse(BaseModel):

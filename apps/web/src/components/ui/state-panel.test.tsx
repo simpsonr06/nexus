@@ -40,3 +40,4 @@ describe("StatePanel", () => {
     expect(screen.getByText("No traces")).toBeInTheDocument();
   });
 });
+

@@ -54,3 +54,4 @@ describe("TraceWaterfall", () => {
     expect(screen.getByText("INSERT")).toBeInTheDocument();
   });
 });
+

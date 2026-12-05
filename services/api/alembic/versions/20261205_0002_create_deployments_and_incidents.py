@@ -57,3 +57,4 @@ def downgrade() -> None:
     op.drop_table("incidents")
     op.drop_index(op.f("ix_deployments_service_name"), table_name="deployments")
     op.drop_table("deployments")
+

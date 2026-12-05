@@ -24,9 +24,20 @@ export default function DeploymentsPage() {
   const [repository, setRepository] = useState("simpsonr06/nexus");
   const [environment, setEnvironment] = useState("production");
 
+  const [selectedDeploymentId, setSelectedDeploymentId] = useState<
+    string | null
+  >(null);
+
   const deploymentsQuery = useQuery({
     queryKey: ["deployments"],
     queryFn: ({ signal }) => nexusApi.listDeployments(signal),
+  });
+
+  const correlationQuery = useQuery({
+    queryKey: ["deployment-correlation", selectedDeploymentId],
+    queryFn: ({ signal }) =>
+      nexusApi.getDeploymentTelemetry(selectedDeploymentId!, 30, signal),
+    enabled: Boolean(selectedDeploymentId),
   });
 
   const createMutation = useMutation({
@@ -177,7 +188,22 @@ export default function DeploymentsPage() {
                       <td className="py-2.5 pr-4 font-mono">{d.version}</td>
                       <td className="py-2.5 pr-4">{d.environment}</td>
                       <td className="py-2.5 pr-4 font-mono text-mutedForeground">
-                        {d.commit_sha ? d.commit_sha.slice(0, 7) : "—"}
+                        {d.commit_sha ? (
+                          d.repository ? (
+                            <a
+                              href={`https://github.com/${d.repository}/commit/${d.commit_sha}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-sky-400 hover:underline"
+                            >
+                              {d.commit_sha.slice(0, 7)}
+                            </a>
+                          ) : (
+                            d.commit_sha.slice(0, 7)
+                          )
+                        ) : (
+                          "—"
+                        )}
                       </td>
                       <td className="py-2.5 pr-4">
                         <Badge
@@ -191,12 +217,19 @@ export default function DeploymentsPage() {
                       <td className="py-2.5 pr-4 text-mutedForeground">
                         {formatTimestamp(d.deployed_at)}
                       </td>
-                      <td className="py-2.5">
-                        <Link
-                          href={`/traces?service=${encodeURIComponent(d.service_name)}`}
+                      <td className="flex items-center gap-3 py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedDeploymentId(d.id)}
                           className="text-sky-400 hover:underline"
                         >
-                          View Traces
+                          Correlate
+                        </button>
+                        <Link
+                          href={`/traces?service=${encodeURIComponent(d.service_name)}`}
+                          className="text-mutedForeground hover:text-foreground hover:underline"
+                        >
+                          Traces
                         </Link>
                       </td>
                     </tr>
@@ -207,6 +240,63 @@ export default function DeploymentsPage() {
           </CardContent>
         </Card>
       )}
+
+      {selectedDeploymentId && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Deployment Telemetry Correlation (±30m)</CardTitle>
+            <CardDescription>
+              {correlationQuery.data?.correlation_note ??
+                "Comparing before/after telemetry windows."}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="text-xs">
+            {correlationQuery.isLoading ? (
+              <StatePanel
+                kind="loading"
+                title="Correlating deployment window"
+                description="Querying ClickHouse around deployment timestamp..."
+              />
+            ) : correlationQuery.isError ? (
+              <StatePanel
+                kind="error"
+                title="Correlation failed"
+                description={correlationQuery.error.message}
+              />
+            ) : correlationQuery.data?.telemetry_status === "unavailable" ? (
+              <StatePanel
+                kind="unavailable"
+                title="ClickHouse unavailable"
+                description="Telemetry comparison could not be computed."
+              />
+            ) : (
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="rounded border border-borderSubtle bg-background p-3">
+                  <p className="font-medium text-mutedForeground">
+                    Before Deployment
+                  </p>
+                  <p className="mt-1">
+                    Spans: {correlationQuery.data?.before?.span_count ?? 0} ·
+                    Errors: {correlationQuery.data?.before?.error_count ?? 0} ·
+                    Avg: {correlationQuery.data?.before?.avg_duration_ms ?? 0} ms
+                  </p>
+                </div>
+                <div className="rounded border border-borderSubtle bg-background p-3">
+                  <p className="font-medium text-mutedForeground">
+                    After Deployment
+                  </p>
+                  <p className="mt-1">
+                    Spans: {correlationQuery.data?.after?.span_count ?? 0} ·
+                    Errors: {correlationQuery.data?.after?.error_count ?? 0} ·
+                    Avg: {correlationQuery.data?.after?.avg_duration_ms ?? 0} ms
+                  </p>
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
+

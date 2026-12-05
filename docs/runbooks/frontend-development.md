@@ -34,3 +34,4 @@ With the NEXUS backend (`127.0.0.1:8000`), Docker telemetry stack, and NEXUS fro
 Set-Location apps/web
 npm run test:e2e
 ```
+
