@@ -193,3 +193,138 @@ export interface IncidentListResponse {
   total: number;
 }
 
+export interface AlertRuleRead {
+  id: string;
+  name: string;
+  service_name: string;
+  metric_type: string;
+  threshold: number;
+  window_minutes: number;
+  severity: string;
+  enabled: boolean;
+  cooldown_minutes: number;
+  last_evaluated_at: string | null;
+  last_outcome: string | null;
+  created_at: string;
+}
+
+export interface AlertRuleListResponse {
+  items: AlertRuleRead[];
+  total: number;
+}
+
+export interface AlertEvaluationOutcome {
+  rule_id: string;
+  rule_name: string;
+  service_name: string;
+  outcome: string;
+  observed_value: number | null;
+  threshold: number;
+  incident_id: string | null;
+}
+
+export interface AlertEvaluationSummary {
+  evaluated_rules: number;
+  firing_count: number;
+  incidents_created: number;
+  outcomes: AlertEvaluationOutcome[];
+}
+
+export interface IncidentEventRead {
+  id: string;
+  incident_id: string;
+  event_type: string;
+  actor: string;
+  message: string;
+  created_at: string;
+}
+
+export interface AlertEventRead {
+  id: string;
+  rule_id: string;
+  incident_id: string | null;
+  status: string;
+  observed_value: number;
+  threshold: number;
+  sample_trace_ids: string[];
+  fired_at: string;
+  resolved_at: string | null;
+}
+
+export interface IncidentDetailResponse {
+  incident: IncidentRead;
+  acknowledged_at: string | null;
+  resolved_at: string | null;
+  resolution_notes: string | null;
+  rule_id: string | null;
+  timeline: IncidentEventRead[];
+  alerts: AlertEventRead[];
+  recent_deployments: DeploymentRead[];
+}
+
+export interface InvestigationEvidenceSpan {
+  trace_id: string;
+  span_id: string;
+  service_name: string;
+  span_name: string;
+  start_time: string;
+  duration_ms: number;
+  status_message: string;
+}
+
+export interface InvestigationFinding {
+  kind: string;
+  summary: string;
+  reference_id: string;
+}
+
+export interface InvestigationHypothesis {
+  statement: string;
+  confidence: string;
+  supporting_references: string[];
+}
+
+export interface IncidentInvestigationResponse {
+  incident_id: string;
+  service_name: string;
+  telemetry_status: "ok" | "unavailable";
+  impacted_services: string[];
+  failing_spans: InvestigationEvidenceSpan[];
+  slowest_spans: InvestigationEvidenceSpan[];
+  recent_deployments: DeploymentRead[];
+  observed_evidence: InvestigationFinding[];
+  hypotheses: InvestigationHypothesis[];
+  disclaimer: string;
+}
+
+export interface SloRead {
+  id: string;
+  name: string;
+  service_name: string;
+  sli_type: string;
+  target_percentage: number;
+  latency_threshold_ms: number | null;
+  window_days: number;
+  description: string | null;
+  created_at: string;
+}
+
+export interface SloListResponse {
+  items: SloRead[];
+  total: number;
+}
+
+export interface SloStatusResponse {
+  slo: SloRead;
+  status: "healthy" | "at_risk" | "breached" | "insufficient_data" | "unavailable";
+  total_events: number;
+  good_events: number;
+  bad_events: number;
+  sli_percentage: number | null;
+  error_budget_total: number;
+  error_budget_remaining: number;
+  error_budget_remaining_pct: number | null;
+  burn_rate: number | null;
+  window_minutes: number;
+}
+

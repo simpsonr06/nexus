@@ -1,9 +1,15 @@
 import type {
+  AlertEvaluationSummary,
+  AlertRuleListResponse,
+  AlertRuleRead,
   ApiInfoResponse,
   DeploymentCorrelationResponse,
   DeploymentListResponse,
   DeploymentRead,
   HealthResponse,
+  IncidentDetailResponse,
+  IncidentEventRead,
+  IncidentInvestigationResponse,
   IncidentListResponse,
   IncidentRead,
   PipelineMetricsResponse,
@@ -11,6 +17,9 @@ import type {
   ReadinessResponse,
   ServiceListResponse,
   ServiceMapResponse,
+  SloListResponse,
+  SloRead,
+  SloStatusResponse,
   TelemetryOverviewResponse,
   TraceDetailResponse,
   TraceListResponse,
@@ -40,6 +49,7 @@ async function requestJson<T>(
   let response: Response;
   try {
     response = await fetch(url, {
+      cache: "no-store",
       ...options,
       headers: {
         "Content-Type": "application/json",
@@ -184,5 +194,79 @@ export const nexusApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  getIncidentDetail: (incidentId: string, signal?: AbortSignal) =>
+    requestJson<IncidentDetailResponse>(
+      `/api/v1/incidents/${encodeURIComponent(incidentId)}`,
+      { signal },
+    ),
+
+  transitionIncident: (
+    incidentId: string,
+    payload: { status: string; actor?: string; resolution_notes?: string },
+  ) =>
+    requestJson<IncidentRead>(
+      `/api/v1/incidents/${encodeURIComponent(incidentId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+    ),
+
+  addIncidentNote: (
+    incidentId: string,
+    payload: { actor?: string; message: string },
+  ) =>
+    requestJson<IncidentEventRead>(
+      `/api/v1/incidents/${encodeURIComponent(incidentId)}/notes`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+
+  getIncidentInvestigation: (incidentId: string, signal?: AbortSignal) =>
+    requestJson<IncidentInvestigationResponse>(
+      `/api/v1/incidents/${encodeURIComponent(incidentId)}/investigation?window_minutes=60`,
+      { signal },
+    ),
+
+  listAlertRules: (signal?: AbortSignal) =>
+    requestJson<AlertRuleListResponse>("/api/v1/alerts/rules", { signal }),
+
+  createAlertRule: (payload: {
+    name: string;
+    service_name: string;
+    metric_type: string;
+    threshold: number;
+    window_minutes: number;
+    severity: string;
+    cooldown_minutes: number;
+  }) =>
+    requestJson<AlertRuleRead>("/api/v1/alerts/rules", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  evaluateAlerts: () =>
+    requestJson<AlertEvaluationSummary>("/api/v1/alerts/evaluate", {
+      method: "POST",
+    }),
+
+  listSlos: (signal?: AbortSignal) =>
+    requestJson<SloListResponse>("/api/v1/slos", { signal }),
+
+  createSlo: (payload: {
+    name: string;
+    service_name: string;
+    sli_type: string;
+    target_percentage: number;
+    latency_threshold_ms?: number;
+    window_days: number;
+  }) =>
+    requestJson<SloRead>("/api/v1/slos", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getSloStatus: (sloId: string, signal?: AbortSignal) =>
+    requestJson<SloStatusResponse>(
+      `/api/v1/slos/${encodeURIComponent(sloId)}/status`,
+      { signal },
+    ),
 };
 

@@ -53,6 +53,12 @@ class Settings(BaseSettings):
         alias="CORS_ORIGINS",
     )
 
+    # Background alert evaluation (disabled automatically in test env)
+    alert_evaluation_enabled: bool = Field(default=True, alias="ALERT_EVALUATION_ENABLED")
+    alert_evaluation_interval_sec: int = Field(
+        default=30, ge=10, le=3600, alias="ALERT_EVALUATION_INTERVAL_SEC"
+    )
+
     @property
     def cors_origins(self) -> list[str]:
         """Parse comma-separated CORS origins."""

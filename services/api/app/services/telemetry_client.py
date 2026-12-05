@@ -379,6 +379,155 @@ class ClickHouseTelemetryClient:
             },
         }
 
+    def get_service_sli_metrics(
+        self,
+        service_name: str,
+        window_minutes: int,
+        latency_threshold_ms: float | None = None,
+    ) -> dict[str, Any]:
+        """Compute SLI metrics and sample error trace IDs for a service window."""
+        threshold = latency_threshold_ms if latency_threshold_ms is not None else 0.0
+        sql = """
+            SELECT
+                count() AS total_spans,
+                countIf(StatusCode IN ('STATUS_CODE_ERROR', 'Error')) AS error_spans,
+                round(ifNull(avg(Duration) / 1000000.0, 0), 3) AS avg_latency_ms,
+                round(ifNull(quantile(0.95)(Duration) / 1000000.0, 0), 3) AS p95_latency_ms,
+                countIf((Duration / 1000000.0) <= {latency_threshold_ms:Float64}) AS latency_compliant_spans
+            FROM otel_traces
+            WHERE ServiceName = {service_name:String}
+              AND Timestamp >= now() - INTERVAL {window_minutes:UInt32} MINUTE
+        """
+        rows = self._query(
+            sql,
+            {
+                "service_name": service_name,
+                "window_minutes": window_minutes,
+                "latency_threshold_ms": threshold,
+            },
+        )
+        row = rows[0] if rows else {}
+        total = int(row.get("total_spans") or 0)
+        errors = int(row.get("error_spans") or 0)
+
+        sample_rows: list[dict[str, Any]] = []
+        if errors > 0:
+            sample_sql = """
+                SELECT DISTINCT TraceId AS trace_id
+                FROM otel_traces
+                WHERE ServiceName = {service_name:String}
+                  AND Timestamp >= now() - INTERVAL {window_minutes:UInt32} MINUTE
+                  AND StatusCode IN ('STATUS_CODE_ERROR', 'Error')
+                ORDER BY Timestamp DESC
+                LIMIT 10
+            """
+            sample_rows = self._query(
+                sample_sql,
+                {"service_name": service_name, "window_minutes": window_minutes},
+            )
+        return {
+            "total_spans": total,
+            "error_spans": errors,
+            "error_rate": round(errors / total, 4) if total > 0 else 0.0,
+            "avg_latency_ms": float(row.get("avg_latency_ms") or 0.0),
+            "p95_latency_ms": float(row.get("p95_latency_ms") or 0.0),
+            "latency_compliant_spans": int(row.get("latency_compliant_spans") or 0),
+            "sample_error_trace_ids": [str(r["trace_id"]) for r in sample_rows],
+        }
+
+    def get_incident_evidence(
+        self,
+        service_name: str,
+        anchor_time_iso: str,
+        window_minutes: int = 30,
+    ) -> dict[str, Any]:
+        """Retrieve real failing spans and impacted services around an incident timestamp."""
+        failing_sql = """
+            SELECT
+                TraceId AS trace_id,
+                SpanId AS span_id,
+                ServiceName AS service_name,
+                SpanName AS span_name,
+                Timestamp AS start_time,
+                round(Duration / 1000000.0, 3) AS duration_ms,
+                StatusMessage AS status_message
+            FROM otel_traces
+            WHERE Timestamp >= parseDateTime64BestEffort({anchor_time:String}) - INTERVAL {window_minutes:UInt32} MINUTE
+              AND Timestamp <= parseDateTime64BestEffort({anchor_time:String}) + INTERVAL {window_minutes:UInt32} MINUTE
+              AND StatusCode IN ('STATUS_CODE_ERROR', 'Error')
+              AND TraceId IN (
+                  SELECT DISTINCT TraceId
+                  FROM otel_traces
+                  WHERE ServiceName = {service_name:String}
+                    AND Timestamp >= parseDateTime64BestEffort({anchor_time:String}) - INTERVAL {window_minutes:UInt32} MINUTE
+                    AND Timestamp <= parseDateTime64BestEffort({anchor_time:String}) + INTERVAL {window_minutes:UInt32} MINUTE
+              )
+            ORDER BY Timestamp DESC
+            LIMIT 15
+        """
+        failing_rows = self._query(
+            failing_sql,
+            {
+                "service_name": service_name,
+                "anchor_time": anchor_time_iso,
+                "window_minutes": window_minutes,
+            },
+        )
+
+        slow_sql = """
+            SELECT
+                TraceId AS trace_id,
+                SpanId AS span_id,
+                ServiceName AS service_name,
+                SpanName AS span_name,
+                Timestamp AS start_time,
+                round(Duration / 1000000.0, 3) AS duration_ms,
+                StatusMessage AS status_message
+            FROM otel_traces
+            WHERE ServiceName = {service_name:String}
+              AND Timestamp >= parseDateTime64BestEffort({anchor_time:String}) - INTERVAL {window_minutes:UInt32} MINUTE
+              AND Timestamp <= parseDateTime64BestEffort({anchor_time:String}) + INTERVAL {window_minutes:UInt32} MINUTE
+            ORDER BY Duration DESC
+            LIMIT 10
+        """
+        slow_rows = self._query(
+            slow_sql,
+            {
+                "service_name": service_name,
+                "anchor_time": anchor_time_iso,
+                "window_minutes": window_minutes,
+            },
+        )
+
+        impacted_services = sorted({str(r["service_name"]) for r in failing_rows})
+        return {
+            "failing_spans": [
+                {
+                    "trace_id": str(r["trace_id"]),
+                    "span_id": str(r["span_id"]),
+                    "service_name": str(r["service_name"]),
+                    "span_name": str(r["span_name"]),
+                    "start_time": str(r["start_time"]),
+                    "duration_ms": float(r["duration_ms"]),
+                    "status_message": str(r.get("status_message") or ""),
+                }
+                for r in failing_rows
+            ],
+            "slowest_spans": [
+                {
+                    "trace_id": str(r["trace_id"]),
+                    "span_id": str(r["span_id"]),
+                    "service_name": str(r["service_name"]),
+                    "span_name": str(r["span_name"]),
+                    "start_time": str(r["start_time"]),
+                    "duration_ms": float(r["duration_ms"]),
+                    "status_message": str(r.get("status_message") or ""),
+                }
+                for r in slow_rows
+            ],
+            "impacted_services": impacted_services,
+        }
+
 
 class PrometheusClient:
     """HTTP client for Prometheus instant queries and target health."""

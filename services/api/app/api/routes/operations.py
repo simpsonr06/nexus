@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError, TelemetryStorageUnavailableError
 from app.database.models.deployment import Deployment
-from app.database.models.incident import Incident
+from app.database.models.incident import Incident, IncidentEvent
 from app.database.session import get_db
 from app.schemas.operations import (
     DeploymentCorrelationResponse,
@@ -112,6 +112,16 @@ def create_incident(
     """Create a tracked reliability incident."""
     incident = Incident(**payload.model_dump())
     db.add(incident)
+    db.flush()
+    db.add(
+        IncidentEvent(
+            incident_id=incident.id,
+            event_type="created",
+            actor="manual",
+            message=f"Incident '{incident.title}' logged manually.",
+            metadata_json={"severity": incident.severity},
+        )
+    )
     db.commit()
     db.refresh(incident)
     return incident
