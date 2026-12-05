@@ -1,0 +1,65 @@
+"""Application settings loaded from environment variables."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from urllib.parse import quote_plus
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Typed runtime configuration for the NEXUS API service."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    nexus_env: str = Field(default="development", alias="NEXUS_ENV")
+    nexus_log_level: str = Field(default="INFO", alias="NEXUS_LOG_LEVEL")
+    nexus_api_host: str = Field(default="127.0.0.1", alias="NEXUS_API_HOST")
+    nexus_api_port: int = Field(default=8000, alias="NEXUS_API_PORT")
+    nexus_api_title: str = Field(default="NEXUS API", alias="NEXUS_API_TITLE")
+    nexus_api_version: str = Field(default="0.1.0", alias="NEXUS_API_VERSION")
+
+    # Explicit database URL (takes precedence if provided, e.g. in tests or containers)
+    database_url: str | None = Field(default=None, alias="DATABASE_URL")
+
+    # PostgreSQL connection components (no hardcoded passwords)
+    postgres_host: str | None = Field(default=None, alias="POSTGRES_HOST")
+    postgres_port: int = Field(default=5432, alias="POSTGRES_PORT")
+    postgres_db: str | None = Field(default=None, alias="POSTGRES_DB")
+    postgres_user: str | None = Field(default=None, alias="POSTGRES_USER")
+    postgres_password: str | None = Field(default=None, alias="POSTGRES_PASSWORD")
+
+    database_echo: bool = Field(default=False, alias="DATABASE_ECHO")
+
+    def resolve_database_url(self) -> str | None:
+        """Return configured DATABASE_URL or assemble a psycopg PostgreSQL URL."""
+        if self.database_url:
+            return self.database_url
+
+        if (
+            self.postgres_host
+            and self.postgres_db
+            and self.postgres_user
+            and self.postgres_password is not None
+        ):
+            user = quote_plus(self.postgres_user)
+            password = quote_plus(self.postgres_password)
+            return (
+                f"postgresql+psycopg://{user}:{password}"
+                f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+            )
+
+        return None
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached application settings."""
+    return Settings()
+

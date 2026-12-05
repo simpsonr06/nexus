@@ -24,3 +24,4 @@ Thank you for contributing to NEXUS. Please follow these engineering practices t
 - Include unit tests (`tests/unit/`) for new domain logic and integration tests (`tests/integration/`) for storage/API boundaries.
 - Update relevant docs or ADRs when introducing architectural or contract changes.
 - Verify `git status` and `git diff` before committing to ensure no `.env`, local caches, or build artifacts are staged.
+

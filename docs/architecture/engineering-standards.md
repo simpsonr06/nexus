@@ -51,3 +51,4 @@ Tests are organized by scope under `tests/`:
 - Follow **12-Factor App** configuration: all runtime settings are injected via environment variables and validated at startup using typed settings (e.g., `pydantic-settings`).
 - Every new environment variable must be documented in `.env.example` with a sensible local default or clear placeholder.
 - Infrastructure configs (`infrastructure/otel/`, `infrastructure/prometheus/`, `infrastructure/clickhouse/`) must be declarative, version-controlled, and mounted read-only where possible in Docker Compose.
+

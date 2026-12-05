@@ -66,16 +66,43 @@ nexus/
 ## Engineering Standards & Docs
 
 - [System Overview](docs/architecture/system-overview.md)
+- [Backend Architecture](docs/architecture/backend-architecture.md)
+- [Database Design](docs/architecture/database-design.md)
 - [Engineering Standards](docs/architecture/engineering-standards.md)
 - [ADR-001: Modular Monolith Architecture](docs/decisions/ADR-001-modular-monolith.md)
 - [ADR-002: Telemetry & Data Separation Architecture](docs/decisions/ADR-002-telemetry-architecture.md)
+- [Local Development Runbook](docs/runbooks/local-development.md)
+- [Troubleshooting Runbook](docs/runbooks/troubleshooting.md)
 - [Contributing Guide](CONTRIBUTING.md)
 
 ---
 
-## Local Environment Notes
+## Backend Setup & Verification
 
-- Copy `.env.example` to `.env` before running local services (`.env` is gitignored; never commit secrets).
-- **Python**: Python 3.13 is recommended for local backend virtual environments when prebuilt Windows binary wheels are not yet available for Python 3.14.
-- **Node.js**: Node.js 24 LTS+ and npm 11+ for `apps/web`.
-- **Docker**: Docker Compose is used for local infrastructure dependencies.
+1. **Create the Python 3.13 virtual environment and install dependencies**:
+   ```powershell
+   & "C:\Users\mhdab\AppData\Local\Programs\Python\Python313\python.exe" -m venv services/api/.venv
+   services/api/.venv/Scripts/python.exe -m pip install --no-cache-dir -r services/api/requirements.txt
+   ```
+2. **Configure environment variables**:
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+   (`.env` is gitignored; never commit secrets.)
+3. **Run isolated backend tests (SQLite)**:
+   ```powershell
+   Set-Location services/api
+   .\.venv\Scripts\python.exe -m pytest -v
+   ```
+4. **Run the API server locally**:
+   ```powershell
+   Set-Location services/api
+   .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+   ```
+   - Liveness: `GET /health`
+   - Readiness: `GET /ready`
+   - API v1 info: `GET /api/v1`
+   - OpenAPI docs: `GET /docs`
+
+See [docs/runbooks/local-development.md](docs/runbooks/local-development.md) for Docker Compose profiles and Alembic migrations.
+

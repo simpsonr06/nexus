@@ -35,3 +35,4 @@ We will strictly separate **transactional metadata** from **high-volume telemetr
 ### Negative / Mitigations
 - **Multiple datastores to operate**: Developers and CI must manage PostgreSQL, ClickHouse, Prometheus, and the OTel Collector. Mitigated by a unified Docker Compose setup and clear `.env.example` defaults.
 - **Cross-store correlation**: Joining incident metadata (PostgreSQL) with trace/log evidence (ClickHouse) happens in the application layer (`modules/diagnosis`, `modules/observability`) using indexed `project_id`, `service_name`, `deployment_id`, and `trace_id` keys.
+

@@ -36,3 +36,4 @@ We will build NEXUS initially as a **Modular Monolith**:
 ### Negative / Mitigations
 - **Discipline required**: Developers could bypass module boundaries with direct imports. Mitigated by code review, linting/import-boundary rules, and [Engineering Standards](../architecture/engineering-standards.md).
 - **Shared failure domain**: A memory leak or unhandled crash in one module affects the API process. Mitigated by strict async I/O hygiene, bounded queries, and health checks.
+

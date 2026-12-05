@@ -55,6 +55,12 @@ pnpm-debug.log*
 # Docker & Local Data Volumes
 *.pid
 *.sock
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
 data/
 volumes/
 pgdata/
@@ -77,3 +83,4 @@ logs/
 *.log
 tmp/
 temp/
+

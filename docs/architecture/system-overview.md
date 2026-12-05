@@ -60,3 +60,4 @@ FastAPI Modular Monolith (services/api -> modules/*)
 ## 5. Local Development Infrastructure
 
 Local development is orchestrated via **Docker Compose** (`infrastructure/docker/`), running lightweight containers for PostgreSQL, ClickHouse, Prometheus, and the OpenTelemetry Collector. Kubernetes and Kafka are explicitly excluded to keep local resource consumption predictable and minimal.
+
