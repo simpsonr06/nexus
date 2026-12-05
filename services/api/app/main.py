@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import logging
+import threading
 
 from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,10 +32,15 @@ logger = logging.getLogger(__name__)
 def _run_sync_evaluation(
     db_manager: DatabaseManager,
     telemetry_manager: TelemetryManager,
+    stop_event: threading.Event,
 ) -> None:
     session = db_manager.create_session()
     try:
-        evaluate_all_rules(db=session, ch_client=telemetry_manager.clickhouse)
+        evaluate_all_rules(
+            db=session,
+            ch_client=telemetry_manager.clickhouse,
+            stop_event=stop_event,
+        )
     except Exception as exc:
         logger.warning("Background alert evaluation failed: %s", type(exc).__name__)
         session.rollback()
@@ -46,26 +52,31 @@ async def _alert_evaluation_loop(
     db_manager: DatabaseManager,
     telemetry_manager: TelemetryManager,
     interval_sec: int,
+    stop_event: threading.Event,
 ) -> None:
     """Periodic background alert evaluator (never runs in test env)."""
-    while True:
+    while not stop_event.is_set():
         await asyncio.sleep(interval_sec)
-        if not db_manager.configured:
+        if stop_event.is_set() or not db_manager.configured:
             continue
-        await asyncio.to_thread(_run_sync_evaluation, db_manager, telemetry_manager)
+        await asyncio.to_thread(
+            _run_sync_evaluation, db_manager, telemetry_manager, stop_event
+        )
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Manage startup and shutdown of database, telemetry, and alert evaluator."""
+    """Manage startup and graceful bounded shutdown of database, telemetry, and evaluator."""
     settings: Settings = app.state.settings
     db_manager = DatabaseManager(
         database_url=settings.resolve_database_url(),
         echo=settings.database_echo,
     )
     telemetry_manager = TelemetryManager(settings=settings)
+    stop_event = threading.Event()
     app.state.db = db_manager
     app.state.telemetry = telemetry_manager
+    app.state.eval_stop_event = stop_event
 
     eval_task: asyncio.Task[None] | None = None
     if (
@@ -76,19 +87,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ):
         eval_task = asyncio.create_task(
             _alert_evaluation_loop(
-                db_manager, telemetry_manager, settings.alert_evaluation_interval_sec
+                db_manager,
+                telemetry_manager,
+                settings.alert_evaluation_interval_sec,
+                stop_event,
             )
         )
 
     try:
         yield
     finally:
+        stop_event.set()
         if eval_task is not None:
             eval_task.cancel()
             try:
-                await eval_task
-            except asyncio.CancelledError:
+                await asyncio.wait_for(eval_task, timeout=3.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
                 pass
+        telemetry_manager.close()
         db_manager.dispose()
 
 

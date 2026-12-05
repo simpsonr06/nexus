@@ -7,7 +7,7 @@ import logging
 import threading
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import TelemetryStorageUnavailableError
@@ -40,29 +40,71 @@ def _ensure_aware(dt: datetime) -> datetime:
 def evaluate_all_rules(
     db: Session,
     ch_client: ClickHouseTelemetryClient,
+    stop_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    """Evaluate all enabled alert rules idempotently and transactionally."""
+    """Evaluate all enabled alert rules idempotently and transactionally.
+
+    Uses PostgreSQL transaction-scoped advisory locks (`pg_advisory_xact_lock`)
+    plus row-level `FOR UPDATE` locking when running on PostgreSQL so multiple
+    Uvicorn workers or instances cannot create duplicate incidents for the same
+    rule. Falls back to process-local `_EVAL_LOCK` on SQLite for unit tests.
+    """
+    dialect = db.bind.dialect.name if db.bind is not None else ""
+    if dialect == "postgresql":
+        return _evaluate_all_rules_locked(
+            db=db, ch_client=ch_client, use_pg_locks=True, stop_event=stop_event
+        )
     with _EVAL_LOCK:
-        return _evaluate_all_rules_locked(db=db, ch_client=ch_client)
+        return _evaluate_all_rules_locked(
+            db=db, ch_client=ch_client, use_pg_locks=False, stop_event=stop_event
+        )
+
+
+def _acquire_pg_rule_lock(db: Session, rule_id: Any) -> None:
+    """Acquire a transaction-scoped PostgreSQL advisory lock for a rule."""
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+        {"lock_key": f"nexus:alert_rule:{rule_id}"},
+    )
 
 
 def _evaluate_all_rules_locked(
     db: Session,
     ch_client: ClickHouseTelemetryClient,
+    use_pg_locks: bool = False,
+    stop_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    rules = list(
+    """Evaluate enabled alert rules one-by-one inside isolated transactions."""
+    rule_ids = list(
         db.scalars(
-            select(AlertRule)
+            select(AlertRule.id)
             .where(AlertRule.enabled.is_(True))
             .order_by(AlertRule.created_at.asc())
         ).all()
     )
+    # Close read transaction before per-rule locked transactions
+    db.commit()
 
     outcomes: list[dict[str, Any]] = []
     firing_count = 0
     incidents_created = 0
 
-    for rule in rules:
+    for rule_id in rule_ids:
+        if stop_event is not None and stop_event.is_set():
+            break
+
+        if use_pg_locks:
+            _acquire_pg_rule_lock(db, rule_id)
+            rule = db.scalar(
+                select(AlertRule).where(AlertRule.id == rule_id).with_for_update()
+            )
+        else:
+            rule = db.get(AlertRule, rule_id)
+
+        if rule is None or not rule.enabled:
+            db.commit()
+            continue
+
         now = _utc_now()
         try:
             sli = ch_client.get_service_sli_metrics(
@@ -284,7 +326,7 @@ def _evaluate_all_rules_locked(
         )
 
     return {
-        "evaluated_rules": len(rules),
+        "evaluated_rules": len(rule_ids),
         "firing_count": firing_count,
         "incidents_created": incidents_created,
         "outcomes": outcomes,

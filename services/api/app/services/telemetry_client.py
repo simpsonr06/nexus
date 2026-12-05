@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import random
 import re
+import time
 from typing import Any
 
 from fastapi import Request
@@ -15,6 +17,42 @@ from app.core.exceptions import TelemetryStorageUnavailableError
 logger = logging.getLogger(__name__)
 
 _TRACE_ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+_RETRYABLE_STATUS_CODES = frozenset({502, 503, 504})
+
+
+def _request_with_retry(
+    client: httpx.Client,
+    method: str,
+    url: str,
+    *,
+    max_retries: int = 2,
+    base_backoff: float = 0.1,
+    **kwargs: Any,
+) -> httpx.Response:
+    """Execute an idempotent HTTP request with bounded retry on transient failures."""
+    last_exc: Exception | None = None
+    for attempt in range(max_retries + 1):
+        try:
+            resp = client.request(method, url, **kwargs)
+            if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < max_retries:
+                delay = base_backoff * (2**attempt) + random.uniform(0.0, 0.05)
+                time.sleep(delay)
+                continue
+            return resp
+        except (
+            httpx.ConnectError,
+            httpx.ConnectTimeout,
+            httpx.ReadTimeout,
+            httpx.RemoteProtocolError,
+        ) as exc:
+            last_exc = exc
+            if attempt < max_retries:
+                delay = base_backoff * (2**attempt) + random.uniform(0.0, 0.05)
+                time.sleep(delay)
+                continue
+            raise
+    assert last_exc is not None
+    raise last_exc
 
 
 def classify_telemetry_source(service_name: str) -> str:
@@ -37,6 +75,7 @@ class ClickHouseTelemetryClient:
         user: str | None = None,
         password: str | None = None,
         timeout: float = 5.0,
+        max_retries: int = 2,
     ) -> None:
         self.configured = bool(host)
         self.base_url = f"http://{host}:{port}" if host else None
@@ -44,6 +83,25 @@ class ClickHouseTelemetryClient:
         self.user = user
         self.password = password
         self.timeout = timeout
+        self.max_retries = max_retries
+        self._client: httpx.Client | None = (
+            httpx.Client(
+                timeout=httpx.Timeout(connect=2.0, read=timeout, write=5.0, pool=2.0),
+                limits=httpx.Limits(
+                    max_connections=20,
+                    max_keepalive_connections=10,
+                    keepalive_expiry=30.0,
+                ),
+            )
+            if self.configured
+            else None
+        )
+
+    def close(self) -> None:
+        """Close the underlying pooled HTTP client."""
+        if self._client is not None:
+            self._client.close()
+            self._client = None
 
     def _auth_headers(self) -> dict[str, str]:
         headers: dict[str, str] = {}
@@ -55,10 +113,10 @@ class ClickHouseTelemetryClient:
 
     def check_health(self) -> str:
         """Probe ClickHouse /ping without exposing credentials."""
-        if not self.configured or not self.base_url:
+        if not self.configured or not self.base_url or self._client is None:
             return "not_configured"
         try:
-            resp = httpx.get(f"{self.base_url}/ping", timeout=2.0)
+            resp = self._client.get(f"{self.base_url}/ping", timeout=2.0)
             return "ok" if resp.status_code == 200 else "unavailable"
         except httpx.HTTPError:
             logger.warning("ClickHouse health check failed.")
@@ -66,7 +124,7 @@ class ClickHouseTelemetryClient:
 
     def _query(self, sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         """Execute a parameterized ClickHouse SELECT query returning JSON rows."""
-        if not self.configured or not self.base_url:
+        if not self.configured or not self.base_url or self._client is None:
             raise TelemetryStorageUnavailableError("ClickHouse telemetry storage is not configured.")
 
         query_params: dict[str, Any] = {
@@ -78,12 +136,14 @@ class ClickHouseTelemetryClient:
                 query_params[f"param_{key}"] = str(value)
 
         try:
-            resp = httpx.post(
+            resp = _request_with_retry(
+                self._client,
+                "POST",
                 self.base_url,
+                max_retries=self.max_retries,
                 params=query_params,
                 content=sql.encode("utf-8"),
                 headers=self._auth_headers(),
-                timeout=self.timeout,
             )
         except httpx.HTTPError as exc:
             logger.warning("ClickHouse request failed: %s", type(exc).__name__)
@@ -96,7 +156,11 @@ class ClickHouseTelemetryClient:
             logger.warning("ClickHouse query returned status %s", resp.status_code)
             raise TelemetryStorageUnavailableError("ClickHouse telemetry query failed.")
 
-        payload = resp.json()
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            logger.warning("ClickHouse returned malformed JSON.")
+            raise TelemetryStorageUnavailableError("ClickHouse returned malformed telemetry response.") from exc
         return list(payload.get("data", []))
 
     def get_overview(self, window_minutes: int) -> dict[str, Any]:
@@ -530,51 +594,82 @@ class ClickHouseTelemetryClient:
 
 
 class PrometheusClient:
-    """HTTP client for Prometheus instant queries and target health."""
+    """Pooled HTTP client for Prometheus instant queries and target health."""
 
-    def __init__(self, base_url: str | None, timeout: float = 5.0) -> None:
+    def __init__(
+        self,
+        base_url: str | None,
+        timeout: float = 5.0,
+        max_retries: int = 2,
+    ) -> None:
         self.configured = bool(base_url)
         self.base_url = base_url.rstrip("/") if base_url else None
         self.timeout = timeout
+        self.max_retries = max_retries
+        self._client: httpx.Client | None = (
+            httpx.Client(
+                timeout=httpx.Timeout(connect=2.0, read=timeout, write=5.0, pool=2.0),
+                limits=httpx.Limits(
+                    max_connections=20,
+                    max_keepalive_connections=10,
+                    keepalive_expiry=30.0,
+                ),
+            )
+            if self.configured
+            else None
+        )
+
+    def close(self) -> None:
+        """Close the underlying pooled HTTP client."""
+        if self._client is not None:
+            self._client.close()
+            self._client = None
 
     def check_health(self) -> str:
         """Probe Prometheus /-/healthy."""
-        if not self.configured or not self.base_url:
+        if not self.configured or not self.base_url or self._client is None:
             return "not_configured"
         try:
-            resp = httpx.get(f"{self.base_url}/-/healthy", timeout=2.0)
+            resp = self._client.get(f"{self.base_url}/-/healthy", timeout=2.0)
             return "ok" if resp.status_code == 200 else "unavailable"
         except httpx.HTTPError:
             logger.warning("Prometheus health check failed.")
             return "unavailable"
 
     def _instant_query(self, promql: str) -> list[dict[str, Any]]:
-        if not self.configured or not self.base_url:
+        if not self.configured or not self.base_url or self._client is None:
             raise TelemetryStorageUnavailableError("Prometheus is not configured.")
         try:
-            resp = httpx.get(
+            resp = _request_with_retry(
+                self._client,
+                "GET",
                 f"{self.base_url}/api/v1/query",
+                max_retries=self.max_retries,
                 params={"query": promql},
-                timeout=self.timeout,
             )
             resp.raise_for_status()
-        except httpx.HTTPError as exc:
+            payload = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
             logger.warning("Prometheus query failed: %s", type(exc).__name__)
             raise TelemetryStorageUnavailableError("Prometheus is unreachable.") from exc
 
-        payload = resp.json()
         return list(payload.get("data", {}).get("result", []))
 
     def get_pipeline_metrics(self, window_minutes: int = 60) -> dict[str, Any]:
         """Return real collector pipeline and application metrics from Prometheus."""
-        if not self.configured or not self.base_url:
+        if not self.configured or not self.base_url or self._client is None:
             raise TelemetryStorageUnavailableError("Prometheus is not configured.")
 
         try:
-            targets_resp = httpx.get(f"{self.base_url}/api/v1/targets", timeout=self.timeout)
+            targets_resp = _request_with_retry(
+                self._client,
+                "GET",
+                f"{self.base_url}/api/v1/targets",
+                max_retries=self.max_retries,
+            )
             targets_resp.raise_for_status()
             active_targets = targets_resp.json().get("data", {}).get("activeTargets", [])
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, ValueError) as exc:
             raise TelemetryStorageUnavailableError("Prometheus is unreachable.") from exc
 
         targets_total = len(active_targets)
@@ -637,6 +732,11 @@ class TelemetryManager:
             password=settings.clickhouse_password,
         )
         self.prometheus = PrometheusClient(base_url=settings.prometheus_url)
+
+    def close(self) -> None:
+        """Close underlying ClickHouse and Prometheus HTTP connection pools."""
+        self.clickhouse.close()
+        self.prometheus.close()
 
 
 def get_telemetry_manager(request: Request) -> TelemetryManager:
