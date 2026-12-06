@@ -25,7 +25,7 @@ jobs:
           cache: "pip"
           cache-dependency-path: "services/api/requirements.lock"
       - name: Install locked Python dependencies
-        run: python -m pip install --no-cache-dir -r services/api/requirements.lock
+        run: python -m pip install -r services/api/requirements.lock
       - name: Run backend and distributed test suites
         env:
           NEXUS_ENV: test
@@ -58,7 +58,7 @@ jobs:
           cache: "pip"
           cache-dependency-path: "services/api/requirements.lock"
       - name: Install locked Python dependencies
-        run: python -m pip install --no-cache-dir -r services/api/requirements.lock
+        run: python -m pip install -r services/api/requirements.lock
       - name: Run Alembic upgrade head from clean database
         working-directory: services/api
         env:
