@@ -1,0 +1,175 @@
+name: nexus-prod
+
+networks:
+  nexus_internal:
+    driver: bridge
+
+x-logging: &default_logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    networks:
+      - nexus_internal
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-nexus}
+      POSTGRES_USER: ${POSTGRES_USER:-nexus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    volumes:
+      - nexus_pgdata:/var/lib/postgresql/data
+    mem_limit: 512m
+    cpus: 1.0
+    logging: *default_logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nexus} -d ${POSTGRES_DB:-nexus}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    restart: unless-stopped
+    networks:
+      - nexus_internal
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-nexus_telemetry}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-nexus}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD must be set}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes:
+      - nexus_clickhouse_data:/var/lib/clickhouse
+      - ../clickhouse/init-db.sql:/docker-entrypoint-initdb.d/01-init-db.sql:ro
+    mem_limit: 1024m
+    cpus: 1.5
+    logging: *default_logging
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --query 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    restart: unless-stopped
+    networks:
+      - nexus_internal
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d"
+    volumes:
+      - ../prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - nexus_prometheus_data:/prometheus
+    mem_limit: 512m
+    cpus: 0.5
+    logging: *default_logging
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:9090/-/healthy || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.111.0
+    restart: unless-stopped
+    networks:
+      - nexus_internal
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-nexus_telemetry}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-nexus}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD must be set}
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ../otel/otel-collector-config.yaml:/etc/otelcol/config.yaml:ro
+    mem_limit: 512m
+    cpus: 0.5
+    logging: *default_logging
+    healthcheck:
+      test: ["CMD", "/otelcol-contrib", "validate", "--config=/etc/otelcol/config.yaml"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  nexus-api:
+    build:
+      context: ../..
+      dockerfile: services/api/Dockerfile
+    restart: unless-stopped
+    networks:
+      - nexus_internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      prometheus:
+        condition: service_healthy
+    environment:
+      NEXUS_ENV: production
+      NEXUS_JWT_SECRET: ${NEXUS_JWT_SECRET:?NEXUS_JWT_SECRET must be set}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-nexus}
+      POSTGRES_USER: ${POSTGRES_USER:-nexus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: 8123
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-nexus_telemetry}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-nexus}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD must be set}
+      PROMETHEUS_URL: http://prometheus:9090
+      OTEL_ENABLED: "true"
+      OTEL_SERVICE_NAME: nexus-api
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_COLLECTOR_HEALTH_URL: http://otel-collector:13133
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://127.0.0.1:3001}
+    ports:
+      - "127.0.0.1:${NEXUS_API_PORT:-8000}:8000"
+    mem_limit: 512m
+    cpus: 1.0
+    logging: *default_logging
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  nexus-web:
+    build:
+      context: ../..
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://127.0.0.1:8000}
+    restart: unless-stopped
+    networks:
+      - nexus_internal
+    depends_on:
+      nexus-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${NEXUS_WEB_PORT:-3001}:3001"
+    mem_limit: 512m
+    cpus: 1.0
+    logging: *default_logging
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  nexus_pgdata:
+  nexus_clickhouse_data:
+  nexus_prometheus_data:
+
