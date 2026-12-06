@@ -217,7 +217,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def observability_and_security_middleware(request: Request, call_next) -> Response:  # type: ignore[no-untyped-def]
-        incoming_corr = request.headers.get("x-correlation-id", "").strip()
+        incoming_corr = (
+            request.headers.get("x-correlation-id", "").strip()
+            or request.headers.get("x-request-id", "").strip()
+        )
         corr_id = (
             incoming_corr
             if incoming_corr and _CORR_ID_RE.match(incoming_corr)

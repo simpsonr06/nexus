@@ -70,6 +70,7 @@ volumes/
 pgdata/
 clickhouse_data/
 prometheus_data/
+infrastructure/certs/
 
 # IDEs & OS
 .vscode/
