@@ -26,7 +26,8 @@ docker compose -f infrastructure/docker/docker-compose.prod.yml run --rm nexus-a
 
 ## 4. Pre-Release Checklist
 - [ ] `NEXUS CI` passes on `main` (`Backend & Distributed Tests`, `Clean PostgreSQL Migration Validation`, `Frontend Typecheck, Tests & Build`, `Docker Compose & Syntax Validation`).
-- [ ] `NEXUS Security & Supply Chain` passes `Secret & Hygiene Check` and `Python Dependency Audit & SBOM` (`0` vulnerabilities); `npm audit` advisory artifact reviewed.
+- [ ] `NEXUS Security & Supply Chain` passes `Secret & Hygiene Check`, `Python Dependency Audit & SBOM` (`0` vulnerabilities), and `Frontend npm Audit & SBOM` (`0` production vulnerabilities).
+- [ ] `NEXUS Linux Runtime & DR Verification` passes on `ubuntu-latest` (Compose runtime smoke test, Trivy scan review, and PostgreSQL/ClickHouse DR drills).
 - [ ] Pre-release PostgreSQL backup taken and verified.
 - [ ] `NEXUS_JWT_SECRET`, `POSTGRES_PASSWORD`, and `CLICKHOUSE_PASSWORD` rotated/verified in target environment.
 - [ ] `bash scripts/verify_linux_deployment.sh` executed on target Linux host/staging environment.

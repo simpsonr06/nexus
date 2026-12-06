@@ -6,7 +6,7 @@
 | PostgreSQL (`nexus`) | Users, refresh tokens, projects, deployments, alert rules, incidents, SLOs, `sli_hourly_buckets` | 30 daily + 12 monthly (recommended) | `pg_dump` custom/plain SQL |
 | ClickHouse (`nexus_telemetry`) | Raw `otel_traces` (72h TTL) | 72h rolling (optional snapshot) | `clickhouse-client` Native/JSONEachRow export |
 
-*Targets vs. Measurements*: Proposed **RPO = 1 hour** (hourly `pg_dump` + hourly `sli_hourly_buckets` rollup) and **RTO = 15 minutes** are **design targets only** — not yet measured on a live Docker host in Stage 7.7 because the local Docker Desktop Linux engine was unavailable during the drill window. Execute `scripts/verify_linux_deployment.sh` on a Linux host to record actual backup/restore timings and file sizes.
+*Targets vs. Measurements*: Proposed **RPO = 1 hour** and **RTO = 15 minutes** remain **design targets**. Isolated CI container drills on `ubuntu-latest` (Run `47692052406`) measured `pg_dump` (`139 ms`, `1,392 bytes`) + `psql` restore (`73 ms`, `3/3` rows) and ClickHouse `JSONEachRow` export (`509 bytes`) + restore (`184 ms`, `2/2` rows) on small test datasets; large-scale production RTO remains to be measured under real data volumes.
 
 ## 2. Isolated PostgreSQL Backup & Restore Procedure
 ```bash
