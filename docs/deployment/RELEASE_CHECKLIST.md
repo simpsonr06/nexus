@@ -1,8 +1,9 @@
 # NEXUS — Release Checklist & Migration Management
 
-## 1. Release Versioning
+## 1. Release Versioning & Lockfiles
 - Follow Semantic Versioning (`vMAJOR.MINOR.PATCH`) tagged on `main` after all CI checks pass.
-- Pin Python dependencies in `services/api/requirements.lock` and Node dependencies in `apps/web/package-lock.json`.
+- Runtime Python dependencies are pinned in `services/api/requirements.lock` (excluding dev tools like `pytest`); dev/test dependencies are pinned in `services/api/requirements-dev.lock`.
+- Frontend dependencies are locked in `apps/web/package-lock.json`.
 
 ## 2. Forward Migration Procedure
 All schema changes use non-destructive Alembic revisions under `services/api/alembic/versions/`:
@@ -11,6 +12,8 @@ All schema changes use non-destructive Alembic revisions under `services/api/ale
 3. `20261205_0003`: `alert_rules`, `slo_definitions`, `alert_events`, `incident_events`, `incidents.rule_id`
 4. `20261205_0004`: `users` and `refresh_tokens`
 5. `20261206_0005`: `alert_rules.min_samples`, `slo_definitions.min_samples`, `sli_hourly_buckets`
+
+Verified in CI against clean `postgres:16-alpine` (`alembic upgrade head` twice for idempotency) and locally against clean SQLite (`test_migrations_stage77.py`).
 
 Run forward migrations **before** starting new API containers:
 ```bash
@@ -22,8 +25,9 @@ docker compose -f infrastructure/docker/docker-compose.prod.yml run --rm nexus-a
 - **Safe rollback strategy**: Restore PostgreSQL from the pre-release `pg_dump` snapshot taken immediately prior to migration, and redeploy the previous container image tag.
 
 ## 4. Pre-Release Checklist
-- [ ] All CI jobs pass on `main` (`backend-tests`, `migration-validation`, `frontend-checks`, `compose-validation`, `secret-scan`).
+- [ ] `NEXUS CI` passes on `main` (`Backend & Distributed Tests`, `Clean PostgreSQL Migration Validation`, `Frontend Typecheck, Tests & Build`, `Docker Compose & Syntax Validation`).
+- [ ] `NEXUS Security & Supply Chain` passes `Secret & Hygiene Check` and `Python Dependency Audit & SBOM` (`0` vulnerabilities); `npm audit` advisory artifact reviewed.
 - [ ] Pre-release PostgreSQL backup taken and verified.
 - [ ] `NEXUS_JWT_SECRET`, `POSTGRES_PASSWORD`, and `CLICKHOUSE_PASSWORD` rotated/verified in target environment.
-- [ ] Linux container smoke test passes (`/health`, `/ready`, `/api/v1/auth/login`, `/api/v1/platform/health`, frontend `/`).
+- [ ] `bash scripts/verify_linux_deployment.sh` executed on target Linux host/staging environment.
 - [ ] Post-deploy `/api/v1/platform/health` reports `overall_status = "healthy"`.

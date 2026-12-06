@@ -14,7 +14,7 @@ jobs:
     name: Secret & Hygiene Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Scan tracked files for accidental credentials
         run: |
           python - <<'PY'
@@ -33,31 +33,59 @@ jobs:
           print('Secret scan clean: 0 hits')
           PY
 
-  dependency-audit:
-    name: Dependency Audit & SBOM (Advisory)
+  python-dependency-audit:
+    name: Python Dependency Audit & SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.13"
+      - name: Install pip-audit
+        run: python -m pip install --no-cache-dir pip-audit
+      - name: Generate Python CycloneDX SBOM and run pip-audit
+        run: |
+          pip-audit -r services/api/requirements.lock --format cyclonedx-json -o python-runtime-sbom.cdx.json
+          pip-audit -r services/api/requirements-dev.lock --format json -o python-dev-audit.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: python-sbom-and-audit
+          retention-days: 30
+          path: |
+            python-runtime-sbom.cdx.json
+            python-dev-audit.json
+
+  npm-dependency-audit:
+    name: Frontend npm Audit & SBOM (Advisory)
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: "apps/web/package-lock.json"
-      - name: Audit Python locked dependencies with pip-audit
-        run: |
-          python -m pip install --no-cache-dir pip-audit
-          pip-audit -r services/api/requirements.lock --format json -o python-sbom-audit.json
-      - name: Audit npm dependencies
+      - name: Generate npm CycloneDX SBOM & run npm audit
         working-directory: apps/web
-        run: npm audit --audit-level=high --json > ../../npm-audit.json || true
-      - uses: actions/upload-artifact@v4
+        run: |
+          npm ci --ignore-scripts
+          npm sbom --sbom-format cyclonedx > ../../npm-sbom.cdx.json
+          npm audit --json > ../../npm-audit-full.json || true
+          python3 - <<'PY'
+          import json
+          with open('../../npm-audit-full.json') as f:
+              data = json.load(f)
+          meta = data.get('metadata', {}).get('vulnerabilities', {})
+          print('npm audit severity counts:', meta)
+          PY
+          npm audit --omit=dev --audit-level=high
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
         with:
-          name: dependency-audit-reports
+          name: npm-sbom-and-audit
+          retention-days: 30
           path: |
-            python-sbom-audit.json
-            npm-audit.json
-
+            npm-sbom.cdx.json
+            npm-audit-full.json
