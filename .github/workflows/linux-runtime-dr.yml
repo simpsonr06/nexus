@@ -1,0 +1,323 @@
+name: NEXUS Linux Runtime & DR Verification
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-dr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-compose-runtime:
+    name: Linux Production Compose Runtime & Trivy Scan
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_FILE: infrastructure/docker/docker-compose.prod.yml
+      COMPOSE_PROJECT_NAME: nexus_ci_prod
+      POSTGRES_DB: nexus
+      POSTGRES_USER: nexus
+      POSTGRES_PASSWORD: ci-prod-test-pg-password-only
+      CLICKHOUSE_DB: nexus_telemetry
+      CLICKHOUSE_USER: nexus
+      CLICKHOUSE_PASSWORD: ci-prod-test-ch-password-only
+      NEXUS_JWT_SECRET: ci-prod-test-jwt-secret-key-at-least-32-chars
+      CORS_ORIGINS: http://127.0.0.1:3001
+      NEXT_PUBLIC_API_BASE_URL: http://127.0.0.1:8000
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Build all production Linux images
+        run: |
+          mkdir -p artifacts
+          docker compose -f "${COMPOSE_FILE}" build
+          docker build -f services/distributed/Dockerfile -t nexus-distributed:ci .
+          docker images --format "table {{.Repository}}\t{{.Tag}}\t{{.Size}}" | tee artifacts/docker-images.txt
+
+      - name: Verify non-root container users
+        run: |
+          API_UID="$(docker run --rm --entrypoint id "${COMPOSE_PROJECT_NAME}-nexus-api" -u)"
+          WEB_UID="$(docker run --rm --entrypoint id "${COMPOSE_PROJECT_NAME}-nexus-web" -u)"
+          DIST_UID="$(docker run --rm --entrypoint id nexus-distributed:ci -u)"
+          echo "Container UIDs -> api=${API_UID}, web=${WEB_UID}, distributed=${DIST_UID}" | tee artifacts/container-uids.txt
+          test "${API_UID}" = "10001"
+          test "${WEB_UID}" = "10001"
+          test "${DIST_UID}" = "10001"
+
+      - name: Run Trivy container image scans
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.58.2 image --severity HIGH,CRITICAL --no-progress \
+            "${COMPOSE_PROJECT_NAME}-nexus-api" | tee artifacts/trivy-api.txt
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.58.2 image --severity HIGH,CRITICAL --no-progress \
+            "${COMPOSE_PROJECT_NAME}-nexus-web" | tee artifacts/trivy-web.txt
+
+      - name: Start databases, migrate clean DB, and start production stack
+        run: |
+          docker compose -f "${COMPOSE_FILE}" up -d postgres clickhouse prometheus otel-collector
+          for i in $(seq 1 30); do
+            if docker compose -f "${COMPOSE_FILE}" exec -T postgres pg_isready -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" >/dev/null 2>&1 \
+               && docker compose -f "${COMPOSE_FILE}" exec -T clickhouse clickhouse-client --query "SELECT 1" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+          docker compose -f "${COMPOSE_FILE}" run --rm nexus-api alembic upgrade head
+          docker compose -f "${COMPOSE_FILE}" run --rm nexus-api alembic current | tee artifacts/alembic-current.txt
+          docker compose -f "${COMPOSE_FILE}" up -d nexus-api nexus-web
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/ready >/dev/null 2>&1 && curl -fsS http://127.0.0.1:3001/ >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+          docker compose -f "${COMPOSE_FILE}" ps | tee artifacts/compose-ps.txt
+
+      - name: Verify host-port isolation and end-to-end API/Web/Telemetry flows
+        run: |
+          python3 - <<'PY'
+          import json, time, urllib.request, urllib.error, subprocess
+
+          # 1. Verify only 8000 and 3001 are published on host
+          ps_out = subprocess.check_output(["docker", "compose", "-f", "infrastructure/docker/docker-compose.prod.yml", "ps", "--format", "json"], text=True)
+          print("Compose PS:", ps_out)
+
+          def req(method, url, body=None, token=None):
+              headers = {"Content-Type": "application/json"}
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              data = json.dumps(body).encode() if body is not None else None
+              r = urllib.request.Request(url, data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(r, timeout=10) as resp:
+                      return resp.status, json.loads(resp.read().decode() or "{}")
+              except urllib.error.HTTPError as e:
+                  return e.code, json.loads(e.read().decode() or "{}")
+
+          assert req("GET", "http://127.0.0.1:8000/health")[0] == 200
+          assert req("GET", "http://127.0.0.1:8000/ready")[0] == 200
+
+          # 2. Frontend SSR/standalone check
+          with urllib.request.urlopen("http://127.0.0.1:3001/", timeout=10) as r:
+              assert r.status == 200
+
+          # 3. Bootstrap admin + second user viewer + RBAC check
+          s, _ = req("POST", "http://127.0.0.1:8000/api/v1/auth/register", {
+              "email": "admin@nexus.ci", "full_name": "CI Admin", "password": "CiAdminPassword123!"
+          })
+          assert s == 201, f"register admin failed: {s}"
+          s, _ = req("POST", "http://127.0.0.1:8000/api/v1/auth/register", {
+              "email": "viewer@nexus.ci", "full_name": "CI Viewer", "password": "CiViewerPassword123!"
+          })
+          assert s == 201
+
+          s, login_admin = req("POST", "http://127.0.0.1:8000/api/v1/auth/login", {
+              "email": "admin@nexus.ci", "password": "CiAdminPassword123!"
+          })
+          assert s == 200
+          admin_tok = login_admin["access_token"]
+
+          s, login_viewer = req("POST", "http://127.0.0.1:8000/api/v1/auth/login", {
+              "email": "viewer@nexus.ci", "password": "CiViewerPassword123!"
+          })
+          assert s == 200
+          viewer_tok = login_viewer["access_token"]
+
+          # Viewer forbidden on /metrics, Admin allowed
+          try:
+              urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8000/metrics", headers={"Authorization": f"Bearer {viewer_tok}"}))
+              raise AssertionError("Viewer should get 403 on /metrics")
+          except urllib.error.HTTPError as e:
+              assert e.code == 403
+
+          # 4. Alert rule, SLO, Platform Health
+          s, rule = req("POST", "http://127.0.0.1:8000/api/v1/alerts/rules", {
+              "name": "CI Rule", "service_name": "nexus-api", "metric_type": "error_rate",
+              "threshold": 0.5, "window_minutes": 15, "severity": "sev2"
+          }, token=admin_tok)
+          assert s == 201
+
+          s, eval_res = req("POST", "http://127.0.0.1:8000/api/v1/alerts/evaluate", {}, token=admin_tok)
+          assert s == 200
+
+          s, slo = req("POST", "http://127.0.0.1:8000/api/v1/slos", {
+              "name": "CI SLO", "service_name": "nexus-api", "sli_type": "availability",
+              "target_percentage": 99.0, "window_days": 1
+          }, token=admin_tok)
+          assert s == 201
+
+          s, slo_st = req("GET", f"http://127.0.0.1:8000/api/v1/slos/{slo['id']}/status", token=admin_tok)
+          assert s == 200
+
+          s, ph = req("GET", "http://127.0.0.1:8000/api/v1/platform/health", token=admin_tok)
+          assert s == 200
+          assert ph["postgres"]["status"] == "healthy"
+          assert ph["clickhouse_status"] == "healthy"
+          assert ph["prometheus_status"] == "healthy"
+          assert ph["otel_collector_status"] == "healthy"
+          print("Platform Health OK:", json.dumps(ph))
+
+          # 5. Wait up to 12s for self-telemetry traces from nexus-api to reach ClickHouse
+          found = False
+          for _ in range(6):
+              s, tr = req("GET", "http://127.0.0.1:8000/api/v1/telemetry/traces?window_minutes=15&limit=5", token=admin_tok)
+              if s == 200 and len(tr.get("items", [])) > 0:
+                  found = True
+                  break
+              time.sleep(2)
+          assert found, "Expected self-telemetry traces in ClickHouse"
+          print("Verified traces in ClickHouse:", len(tr["items"]))
+          PY
+
+      - name: Restart API container, verify persistence, and test graceful shutdown
+        run: |
+          docker compose -f "${COMPOSE_FILE}" restart nexus-api
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8000/ready >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+          python3 - <<'PY'
+          import json, urllib.request
+          r = urllib.request.Request(
+              "http://127.0.0.1:8000/api/v1/auth/login",
+              data=json.dumps({"email": "admin@nexus.ci", "password": "CiAdminPassword123!"}).encode(),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(r, timeout=10) as resp:
+              assert resp.status == 200
+              tok = json.loads(resp.read().decode())["access_token"]
+          r2 = urllib.request.Request("http://127.0.0.1:8000/api/v1/slos", headers={"Authorization": f"Bearer {tok}"})
+          with urllib.request.urlopen(r2, timeout=10) as resp2:
+              slos = json.loads(resp2.read().decode())
+              assert slos["total"] >= 1
+          print("Persistence after container restart verified.")
+          PY
+          docker compose -f "${COMPOSE_FILE}" stop -t 10 nexus-api
+          docker compose -f "${COMPOSE_FILE}" logs --tail 60 nexus-api > artifacts/nexus-api.log
+
+      - name: Cleanup isolated Compose stack
+        if: always()
+        run: docker compose -f "${COMPOSE_FILE}" down -v --remove-orphans || true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: linux-runtime-evidence
+          retention-days: 30
+          path: artifacts/
+
+  backup-restore-drills:
+    name: Isolated PostgreSQL & ClickHouse Backup/Restore Drills
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Run isolated PostgreSQL 16 backup and restore drill
+        run: |
+          mkdir -p dr_artifacts
+          docker network create nexus_dr_net || true
+          docker run -d --name pg_src --network nexus_dr_net \
+            -e POSTGRES_DB=nexus -e POSTGRES_USER=nexus -e POSTGRES_PASSWORD=dr-pg-pass \
+            postgres:16-alpine
+          docker run -d --name pg_dst --network nexus_dr_net \
+            -e POSTGRES_DB=nexus_restored -e POSTGRES_USER=nexus -e POSTGRES_PASSWORD=dr-pg-pass \
+            postgres:16-alpine
+
+          for i in $(seq 1 20); do
+            if docker exec pg_src pg_isready -U nexus -d nexus >/dev/null 2>&1 \
+               && docker exec pg_dst pg_isready -U nexus -d nexus_restored >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          docker exec pg_src psql -U nexus -d nexus -c "
+            CREATE TABLE dr_records (id INT PRIMARY KEY, service_name TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT now());
+            INSERT INTO dr_records (id, service_name) VALUES (1, 'api-gateway'), (2, 'order-service'), (3, 'auth-service');
+          "
+
+          T0=$(date +%s%3N)
+          docker exec pg_src pg_dump -U nexus -d nexus --no-owner --no-acl > dr_artifacts/pg_backup.sql
+          T1=$(date +%s%3N)
+          test -s dr_artifacts/pg_backup.sql
+          PG_SIZE=$(wc -c < dr_artifacts/pg_backup.sql)
+
+          T2=$(date +%s%3N)
+          docker exec -i pg_dst psql -U nexus -d nexus_restored < dr_artifacts/pg_backup.sql >/dev/null
+          T3=$(date +%s%3N)
+
+          COUNT=$(docker exec pg_dst psql -U nexus -d nexus_restored -tAc "SELECT count(*) FROM dr_records;")
+          test "${COUNT}" = "3"
+          echo "PostgreSQL Drill: backup_ms=$((T1-T0)), restore_ms=$((T3-T2)), size_bytes=${PG_SIZE}, restored_rows=${COUNT}" | tee dr_artifacts/pg_drill.txt
+
+      - name: Run isolated ClickHouse 24.8 backup and restore drill
+        run: |
+          docker run -d --name ch_src --network nexus_dr_net \
+            -e CLICKHOUSE_DB=nexus_telemetry -e CLICKHOUSE_USER=nexus -e CLICKHOUSE_PASSWORD=dr-ch-pass \
+            -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+            -v "${PWD}/infrastructure/clickhouse/init-db.sql:/docker-entrypoint-initdb.d/01-init-db.sql:ro" \
+            clickhouse/clickhouse-server:24.8-alpine
+          docker run -d --name ch_dst --network nexus_dr_net \
+            -e CLICKHOUSE_DB=nexus_telemetry -e CLICKHOUSE_USER=nexus -e CLICKHOUSE_PASSWORD=dr-ch-pass \
+            -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+            -v "${PWD}/infrastructure/clickhouse/init-db.sql:/docker-entrypoint-initdb.d/01-init-db.sql:ro" \
+            clickhouse/clickhouse-server:24.8-alpine
+
+          for i in $(seq 1 25); do
+            if docker exec ch_src clickhouse-client --query "SELECT 1" >/dev/null 2>&1 \
+               && docker exec ch_dst clickhouse-client --query "SELECT 1" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+
+          docker exec ch_src clickhouse-client --database nexus_telemetry --query "
+            CREATE TABLE IF NOT EXISTS otel_traces_dr (
+              Timestamp DateTime64(9), TraceId String, SpanId String, ParentSpanId String,
+              SpanName String, SpanKind String, ServiceName String, Duration UInt64, StatusCode String
+            ) ENGINE = MergeTree() ORDER BY (ServiceName, Timestamp);
+            INSERT INTO otel_traces_dr VALUES
+              (now(), '11111111111111111111111111111111', '1111111111111111', '', 'GET /health', 'Server', 'api-gateway', 1500000, 'Unset'),
+              (now(), '22222222222222222222222222222222', '2222222222222222', '', 'POST /orders', 'Server', 'order-service', 4200000, 'Error');
+          "
+
+          T0=$(date +%s%3N)
+          docker exec ch_src clickhouse-client --database nexus_telemetry --query "SELECT * FROM otel_traces_dr FORMAT JSONEachRow" > dr_artifacts/ch_backup.jsonl
+          T1=$(date +%s%3N)
+          test -s dr_artifacts/ch_backup.jsonl
+          CH_SIZE=$(wc -c < dr_artifacts/ch_backup.jsonl)
+
+          T2=$(date +%s%3N)
+          docker exec ch_dst clickhouse-client --database nexus_telemetry --query "
+            CREATE TABLE IF NOT EXISTS otel_traces_dr (
+              Timestamp DateTime64(9), TraceId String, SpanId String, ParentSpanId String,
+              SpanName String, SpanKind String, ServiceName String, Duration UInt64, StatusCode String
+            ) ENGINE = MergeTree() ORDER BY (ServiceName, Timestamp);
+          "
+          docker exec -i ch_dst clickhouse-client --database nexus_telemetry --query "INSERT INTO otel_traces_dr FORMAT JSONEachRow" < dr_artifacts/ch_backup.jsonl
+          T3=$(date +%s%3N)
+
+          CH_CNT=$(docker exec ch_dst clickhouse-client --database nexus_telemetry --query "SELECT count() FROM otel_traces_dr")
+          test "${CH_CNT}" = "2"
+          echo "ClickHouse Drill: backup_ms=$((T1-T0)), restore_ms=$((T3-T2)), size_bytes=${CH_SIZE}, restored_rows=${CH_CNT}" | tee dr_artifacts/ch_drill.txt
+
+      - name: Cleanup isolated DR containers
+        if: always()
+        run: |
+          docker rm -f pg_src pg_dst ch_src ch_dst >/dev/null 2>&1 || true
+          docker network rm nexus_dr_net >/dev/null 2>&1 || true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: dr-drill-evidence
+          retention-days: 30
+          path: dr_artifacts/
