@@ -198,3 +198,25 @@ def test_background_task_tracker_and_collector_failure_detection(
     assert data["otel_collector_status"] == "unavailable"
     assert data["background_tasks"]["alert_evaluator"]["state"] == "degraded"
     assert data["telemetry_pipeline"]["accepted_spans"] is None
+
+
+def test_metrics_registry_aggregates_across_worker_shards(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from app.core.observability import MetricsRegistry
+
+    w1 = MetricsRegistry(metrics_dir=tmp_path, worker_id="w1")
+    w2 = MetricsRegistry(metrics_dir=tmp_path, worker_id="w2")
+
+    for _ in range(3):
+        w1.record_http_request("GET", "/health", 200, 0.01)
+    for _ in range(2):
+        w2.record_http_request("GET", "/health", 200, 0.02)
+    w2.record_http_request("POST", "/api/v1/auth/login", 500, 0.05)
+
+    snap = w1.snapshot_api_metrics()
+    assert snap["total_requests"] == 6
+    assert snap["error_requests"] == 1
+    assert snap["error_rate"] == round(1 / 6, 4)
+
+    prom = w2.render_prometheus()
+    assert 'nexus_http_requests_total{method="GET",route="/health",status_class="2xx"} 5.0' in prom
+    assert 'nexus_http_errors_total{method="POST",route="/api/v1/auth/login",status_class="5xx"} 1.0' in prom

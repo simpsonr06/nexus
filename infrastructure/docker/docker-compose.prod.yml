@@ -131,6 +131,7 @@ services:
       OTEL_SERVICE_NAME: nexus-api
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       OTEL_COLLECTOR_HEALTH_URL: http://otel-collector:13133
+      NEXUS_METRICS_DIR: /tmp/nexus-metrics
       CORS_ORIGINS: ${CORS_ORIGINS:-https://127.0.0.1,https://localhost}
     mem_limit: 512m
     cpus: 1.0

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -85,6 +85,9 @@ def register_user(
             detail="A user with this email already exists.",
         )
 
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext('nexus:bootstrap_first_admin'))"))
+
     user_count = db.scalar(select(func.count()).select_from(User)) or 0
     assigned_role = "admin" if user_count == 0 else "viewer"
 
@@ -161,7 +164,9 @@ def refresh_session(
 ) -> TokenPairResponse:
     """Rotate a valid refresh token and revoke reused tokens."""
     token_hash = hash_refresh_token(payload.refresh_token)
-    stored = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
+    stored = db.scalar(
+        select(RefreshToken).where(RefreshToken.token_hash == token_hash).with_for_update()
+    )
     now = _utc_now()
 
     if stored is None:
@@ -234,7 +239,9 @@ def logout(
 ) -> None:
     """Revoke the provided refresh token on logout."""
     token_hash = hash_refresh_token(payload.refresh_token)
-    stored = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
+    stored = db.scalar(
+        select(RefreshToken).where(RefreshToken.token_hash == token_hash).with_for_update()
+    )
     if stored is not None and stored.revoked_at is None:
         stored.revoked_at = _utc_now()
         db.commit()

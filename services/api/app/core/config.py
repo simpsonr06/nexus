@@ -80,6 +80,7 @@ class Settings(BaseSettings):
     jwt_refresh_ttl_days: int = Field(default=7, ge=1, le=30, alias="JWT_REFRESH_TTL_DAYS")
     max_request_bytes: int = Field(default=1_048_576, ge=1024, alias="MAX_REQUEST_BYTES")
     rate_limit_enabled: bool = Field(default=True, alias="RATE_LIMIT_ENABLED")
+    nexus_metrics_dir: str | None = Field(default=None, alias="NEXUS_METRICS_DIR")
 
     def require_jwt_secret(self) -> str:
         """Return validated JWT signing secret or fail closed."""

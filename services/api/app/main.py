@@ -212,7 +212,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = resolved_settings
     app.state.rate_limiter = SlidingWindowRateLimiter()
-    app.state.metrics = MetricsRegistry()
+    app.state.metrics = MetricsRegistry(metrics_dir=resolved_settings.nexus_metrics_dir)
     app.state.task_tracker = BackgroundTaskTracker()
 
     @app.middleware("http")

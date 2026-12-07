@@ -26,3 +26,17 @@ Run `bash scripts/verify_linux_deployment.sh` on any Linux host with Docker Engi
 
 ## 4. Recommended Reverse Proxy & TLS (Not Tested Locally)
 Place Nginx or Caddy in front of `127.0.0.1:3001` (UI) and `127.0.0.1:8000` (API) with TLS 1.2+/1.3 termination, HSTS headers, and edge rate limiting.
+
+## Production Certificate Lifecycle (M4)
+
+1. **Provisioning**:
+   - **Staging**: `bash scripts/generate_local_tls.sh infrastructure/certs` generates self-signed certificates (`tls.crt`, `tls.key`). Never commit `infrastructure/certs/` to Git.
+   - **Production**: Provision CA-signed certificates (e.g., Let's Encrypt via Certbot ACME HTTP-01/DNS-01 or cloud-managed ACM/Vault PKI) and mount them into `nginx-edge` at `/etc/nginx/certs/tls.crt` and `/etc/nginx/certs/tls.key` (read-only).
+2. **Private Key Permissions**:
+   - Store `tls.key` on the host with `chmod 600` (`root:root` or dedicated cert owner) and never expose it inside application containers (`nexus-api`, `nexus-web`).
+3. **Zero-Downtime Renewal & Reload**:
+   - Validate configuration before reloading: `docker compose -f infrastructure/docker/docker-compose.prod.yml exec -T nginx-edge nginx -t`
+   - Reload Nginx gracefully without dropping active connections: `docker compose -f infrastructure/docker/docker-compose.prod.yml exec -T nginx-edge nginx -s reload`
+4. **Expiration Monitoring & Renewal Failure Recovery**:
+   - Monitor certificate expiry (`openssl x509 -in tls.crt -noout -enddate`) and alert when remaining validity is `< 30 days` (warning) and `< 7 days` (critical).
+   - If automated renewal fails, inspect ACME/Certbot logs, keep the existing valid certificate active while resolving DNS/firewall/challenge issues, and re-run `nginx -t && nginx -s reload` once renewed.

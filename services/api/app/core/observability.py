@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
 import threading
 import time
 from typing import Any
@@ -40,15 +43,97 @@ def _format_labels(labels: tuple[tuple[str, str], ...]) -> str:
 
 
 class MetricsRegistry:
-    """Thread-safe, bounded-cardinality Prometheus metrics store."""
+    """Thread-safe, bounded-cardinality Prometheus metrics store with optional multi-worker aggregation."""
 
-    def __init__(self) -> None:
+    def __init__(self, metrics_dir: str | Path | None = None, worker_id: str | None = None) -> None:
         self._lock = threading.Lock()
         self._counters: dict[tuple[str, tuple[tuple[str, str], ...]], float] = {}
         self._hist_counts: dict[tuple[str, tuple[tuple[str, str], ...]], list[int]] = {}
         self._hist_sums: dict[tuple[str, tuple[tuple[str, str], ...]], float] = {}
         self._hist_totals: dict[tuple[str, tuple[tuple[str, str], ...]], int] = {}
         self._gauges: dict[tuple[str, tuple[tuple[str, str], ...]], float] = {}
+        self._metrics_dir = Path(metrics_dir) if metrics_dir else None
+        self._worker_id = worker_id or str(os.getpid())
+        if self._metrics_dir is not None:
+            self._metrics_dir.mkdir(parents=True, exist_ok=True)
+            self._flush_shard_locked()
+
+    def _encode_key(self, key: tuple[str, tuple[tuple[str, str], ...]]) -> str:
+        return json.dumps([key[0], [list(pair) for pair in key[1]]], separators=(",", ":"))
+
+    def _decode_key(self, raw: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+        name, pairs = json.loads(raw)
+        return (str(name), tuple((str(k), str(v)) for k, v in pairs))
+
+    def _flush_shard_locked(self) -> None:
+        """Write this worker's current counters/histograms/gauges atomically to its shard file."""
+        if self._metrics_dir is None:
+            return
+        payload = {
+            "pid": os.getpid(),
+            "updated_at": time.time(),
+            "counters": {self._encode_key(k): v for k, v in self._counters.items()},
+            "gauges": {self._encode_key(k): v for k, v in self._gauges.items()},
+            "hist_counts": {self._encode_key(k): v for k, v in self._hist_counts.items()},
+            "hist_sums": {self._encode_key(k): v for k, v in self._hist_sums.items()},
+            "hist_totals": {self._encode_key(k): v for k, v in self._hist_totals.items()},
+        }
+        target = self._metrics_dir / f"worker_{self._worker_id}.json"
+        tmp = self._metrics_dir / f".worker_{self._worker_id}.{threading.get_ident()}.tmp"
+        tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, target)
+
+    def _load_aggregated_state(
+        self,
+    ) -> tuple[
+        dict[tuple[str, tuple[tuple[str, str], ...]], float],
+        dict[tuple[str, tuple[tuple[str, str], ...]], float],
+        dict[tuple[str, tuple[tuple[str, str], ...]], list[int]],
+        dict[tuple[str, tuple[tuple[str, str], ...]], float],
+        dict[tuple[str, tuple[tuple[str, str], ...]], int],
+    ]:
+        with self._lock:
+            if self._metrics_dir is None:
+                return (
+                    dict(self._counters),
+                    dict(self._gauges),
+                    {k: list(v) for k, v in self._hist_counts.items()},
+                    dict(self._hist_sums),
+                    dict(self._hist_totals),
+                )
+            self._flush_shard_locked()
+
+        counters: dict[tuple[str, tuple[tuple[str, str], ...]], float] = {}
+        gauges: dict[tuple[str, tuple[tuple[str, str], ...]], float] = {}
+        hist_counts: dict[tuple[str, tuple[tuple[str, str], ...]], list[int]] = {}
+        hist_sums: dict[tuple[str, tuple[tuple[str, str], ...]], float] = {}
+        hist_totals: dict[tuple[str, tuple[tuple[str, str], ...]], int] = {}
+
+        for shard_path in sorted(self._metrics_dir.glob("worker_*.json")):
+            try:
+                data = json.loads(shard_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            for raw_k, val in data.get("counters", {}).items():
+                k = self._decode_key(raw_k)
+                counters[k] = counters.get(k, 0.0) + float(val)
+            for raw_k, val in data.get("gauges", {}).items():
+                k = self._decode_key(raw_k)
+                gauges[k] = max(gauges.get(k, float(val)), float(val))
+            for raw_k, buckets in data.get("hist_counts", {}).items():
+                k = self._decode_key(raw_k)
+                if k not in hist_counts:
+                    hist_counts[k] = [0] * len(_LATENCY_BUCKETS)
+                for idx, count in enumerate(buckets[: len(_LATENCY_BUCKETS)]):
+                    hist_counts[k][idx] += int(count)
+            for raw_k, val in data.get("hist_sums", {}).items():
+                k = self._decode_key(raw_k)
+                hist_sums[k] = hist_sums.get(k, 0.0) + float(val)
+            for raw_k, val in data.get("hist_totals", {}).items():
+                k = self._decode_key(raw_k)
+                hist_totals[k] = hist_totals.get(k, 0) + int(val)
+
+        return counters, gauges, hist_counts, hist_sums, hist_totals
 
     def inc_counter(
         self,
@@ -60,6 +145,7 @@ class MetricsRegistry:
         with self._lock:
             key = (name, key_labels)
             self._counters[key] = self._counters.get(key, 0.0) + amount
+            self._flush_shard_locked()
 
     def set_gauge(
         self,
@@ -70,6 +156,7 @@ class MetricsRegistry:
         key_labels = tuple(sorted((labels or {}).items()))
         with self._lock:
             self._gauges[(name, key_labels)] = float(value)
+            self._flush_shard_locked()
 
     def observe_histogram(
         self,
@@ -91,6 +178,7 @@ class MetricsRegistry:
                     buckets[idx] += 1
             self._hist_sums[key] += val
             self._hist_totals[key] += 1
+            self._flush_shard_locked()
 
     def record_http_request(
         self,
@@ -143,23 +231,23 @@ class MetricsRegistry:
 
     def snapshot_api_metrics(self) -> dict[str, Any]:
         """Return bounded aggregate HTTP metrics for the internal platform health view."""
-        with self._lock:
-            total = sum(
-                v for (name, _), v in self._counters.items() if name == "nexus_http_requests_total"
-            )
-            errors = sum(
-                v for (name, _), v in self._counters.items() if name == "nexus_http_errors_total"
-            )
-            dur_sum = sum(
-                v
-                for (name, _), v in self._hist_sums.items()
-                if name == "nexus_http_request_duration_seconds"
-            )
-            dur_cnt = sum(
-                v
-                for (name, _), v in self._hist_totals.items()
-                if name == "nexus_http_request_duration_seconds"
-            )
+        counters, _, _, hist_sums, hist_totals = self._load_aggregated_state()
+        total = sum(
+            v for (name, _), v in counters.items() if name == "nexus_http_requests_total"
+        )
+        errors = sum(
+            v for (name, _), v in counters.items() if name == "nexus_http_errors_total"
+        )
+        dur_sum = sum(
+            v
+            for (name, _), v in hist_sums.items()
+            if name == "nexus_http_request_duration_seconds"
+        )
+        dur_cnt = sum(
+            v
+            for (name, _), v in hist_totals.items()
+            if name == "nexus_http_request_duration_seconds"
+        )
         total_int = int(total)
         err_int = int(errors)
         return {
@@ -172,12 +260,7 @@ class MetricsRegistry:
     def render_prometheus(self, extra_gauges: dict[str, float] | None = None) -> str:
         """Serialize all registered metrics in Prometheus text exposition format."""
         lines: list[str] = []
-        with self._lock:
-            counters = dict(self._counters)
-            gauges = dict(self._gauges)
-            hist_counts = {k: list(v) for k, v in self._hist_counts.items()}
-            hist_sums = dict(self._hist_sums)
-            hist_totals = dict(self._hist_totals)
+        counters, gauges, hist_counts, hist_sums, hist_totals = self._load_aggregated_state()
 
         if extra_gauges:
             for name, value in extra_gauges.items():
